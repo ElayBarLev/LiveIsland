@@ -3,6 +3,8 @@ plugins {
 }
 
 // versionCode comes from the CI run number so every release is an upgrade.
+fun env(name: String): String? = System.getenv(name)?.takeIf { it.isNotBlank() }
+
 val ciRun = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
 
 android {
@@ -21,10 +23,10 @@ android {
         // Stable key so Obtainium updates install over each other. It is committed on
         // purpose (throwaway test app). Override with KEYSTORE_* env vars for a private key.
         create("release") {
-            storeFile = file(System.getenv("KEYSTORE_FILE") ?: "../signing/liveisland.jks")
-            storePassword = System.getenv("KEYSTORE_PASSWORD") ?: "liveisland"
-            keyAlias = System.getenv("KEY_ALIAS") ?: "liveisland"
-            keyPassword = System.getenv("KEY_PASSWORD") ?: "liveisland"
+            storeFile = file(env("KEYSTORE_FILE") ?: "../signing/liveisland.jks")
+            storePassword = env("KEYSTORE_PASSWORD") ?: "liveisland"
+            keyAlias = env("KEY_ALIAS") ?: "liveisland"
+            keyPassword = env("KEY_PASSWORD") ?: "liveisland"
         }
     }
 

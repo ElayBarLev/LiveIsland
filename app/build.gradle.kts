@@ -18,22 +18,20 @@ android {
     }
 
     signingConfigs {
+        // Stable key so Obtainium updates install over each other. It is committed on
+        // purpose (throwaway test app). Override with KEYSTORE_* env vars for a private key.
         create("release") {
-            val ks = System.getenv("KEYSTORE_FILE")
-            if (ks != null && file(ks).exists()) {
-                storeFile = file(ks)
-                storePassword = System.getenv("KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("KEY_ALIAS")
-                keyPassword = System.getenv("KEY_PASSWORD")
-            }
+            storeFile = file(System.getenv("KEYSTORE_FILE") ?: "../signing/liveisland.jks")
+            storePassword = System.getenv("KEYSTORE_PASSWORD") ?: "liveisland"
+            keyAlias = System.getenv("KEY_ALIAS") ?: "liveisland"
+            keyPassword = System.getenv("KEY_PASSWORD") ?: "liveisland"
         }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            val rel = signingConfigs.getByName("release")
-            signingConfig = if (rel.storeFile != null) rel else signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 

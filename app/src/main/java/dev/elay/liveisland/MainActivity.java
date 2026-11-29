@@ -131,7 +131,8 @@ public class MainActivity extends Activity {
     private void openPromotionSettings() {
         Intent i;
         if (Build.VERSION.SDK_INT >= 36) {
-            i = new Intent(Settings.ACTION_MANAGE_APP_PROMOTED_NOTIFICATIONS);
+            // Settings.ACTION_MANAGE_APP_PROMOTED_NOTIFICATIONS
+            i = new Intent("android.settings.MANAGE_APP_PROMOTED_NOTIFICATIONS");
         } else {
             i = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
         }

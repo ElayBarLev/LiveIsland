@@ -1,0 +1,57 @@
+package dev.elay.liveisland.tuner
+
+import javax.swing.SwingUtilities
+import kotlin.system.exitProcess
+
+/**
+ * The LiveIsland desktop tuner. `./gradlew :tuner:run` opens the window; `--snapshot out.png` renders one frame
+ * headlessly and exits. See docs/tuner.md.
+ */
+fun main(argv: Array<String>) {
+    val args = parseArgs(argv) ?: exitProcess(2)
+    if ("help" in args) {
+        println(USAGE)
+        return
+    }
+    if ("snapshot" in args) {
+        System.setProperty("java.awt.headless", "true")
+        snapshot(args)
+        return
+    }
+    SwingUtilities.invokeLater {
+        val window = TunerWindow(initialSeed = args["seed"]?.toLong() ?: 1L)
+        window.show()
+        args["window-shot"]?.let { window.screenshotAndExit(java.io.File(it), args["after"]?.toFloat() ?: 5f) }
+    }
+}
+
+private fun parseArgs(argv: Array<String>): Map<String, String>? {
+    val out = LinkedHashMap<String, String>()
+    var i = 0
+    while (i < argv.size) {
+        val a = argv[i]
+        if (!a.startsWith("--")) {
+            System.err.println("Unexpected argument '$a'.\n$USAGE")
+            return null
+        }
+        val key = a.removePrefix("--")
+        val value = argv.getOrNull(i + 1)?.takeIf { !it.startsWith("--") }
+        out[key] = value ?: ""
+        i += if (value == null) 1 else 2
+    }
+    return out
+}
+
+private val USAGE = """
+    Usage: ./gradlew :tuner:run [--args="..."]
+      (no args)                 open the tuner window
+      --seed N                  start at seed N
+      --window-shot out.png     open the window, save what it drew after --after 5 s, and exit (self-check)
+      --snapshot out.png        render headlessly and exit; relative paths resolve against the repo root
+        --time 2.5              seconds to simulate first (default 2.5)
+        --size 800 | 1080x940   image size in px (default 800)
+        --mood happy            any Mood (default content)
+        --strands 96            guide strands; 0 = shader-only fur
+        --bg black              black, grey, white, wallpaper
+        --shader path.agsl      use this shader file instead of the bundled one
+""".trimIndent()

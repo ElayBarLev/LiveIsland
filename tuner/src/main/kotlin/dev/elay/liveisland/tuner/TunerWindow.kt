@@ -1,0 +1,884 @@
+package dev.elay.liveisland.tuner
+
+import dev.elay.liveisland.core.Creature
+import dev.elay.liveisland.core.TouchInput
+import dev.elay.liveisland.core.mood.Mood
+import dev.elay.liveisland.core.seed.Appendage
+import dev.elay.liveisland.core.seed.Genome
+import dev.elay.liveisland.core.seed.Palette
+import dev.elay.liveisland.core.seed.Palettes
+import dev.elay.liveisland.paint.CreaturePainter
+import org.jetbrains.skia.Canvas
+import org.jetbrains.skia.Paint
+import org.jetbrains.skia.PaintMode
+import org.jetbrains.skia.Rect
+import org.jetbrains.skiko.SkiaLayer
+import org.jetbrains.skiko.SkikoRenderDelegate
+import java.awt.BorderLayout
+import java.awt.CardLayout
+import java.awt.Color
+import java.awt.Cursor
+import java.awt.Dimension
+import java.awt.FlowLayout
+import java.awt.Font
+import java.awt.GridLayout
+import java.awt.KeyboardFocusManager
+import java.awt.Toolkit
+import java.awt.datatransfer.StringSelection
+import java.awt.event.KeyEvent
+import java.awt.event.MouseAdapter
+import java.awt.event.MouseEvent
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import javax.imageio.ImageIO
+import javax.swing.BorderFactory
+import javax.swing.Box
+import javax.swing.BoxLayout
+import javax.swing.ImageIcon
+import javax.swing.JButton
+import javax.swing.JCheckBox
+import javax.swing.JComboBox
+import javax.swing.JComponent
+import javax.swing.JFrame
+import javax.swing.JLabel
+import javax.swing.JPanel
+import javax.swing.JScrollPane
+import javax.swing.JSlider
+import javax.swing.JSpinner
+import javax.swing.JTextArea
+import javax.swing.JTextField
+import javax.swing.SpinnerNumberModel
+import javax.swing.SwingConstants
+import javax.swing.SwingUtilities
+import javax.swing.Timer
+import javax.swing.WindowConstants
+import javax.swing.text.JTextComponent
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.sin
+import kotlin.random.Random
+
+/**
+ * The tuner window: a magnified creature (mouse = finger) plus real-size previews on a [SkiaLayer], and a Swing side
+ * panel for seed, genome overrides, mood, strands, background, time and the shader. Everything runs on the EDT.
+ */
+class TunerWindow(initialSeed: Long) {
+
+    // --- shader ----------------------------------------------------------------------------------------------
+    private val shaderFile: File? = System.getProperty("liveisland.shader")?.let(::File)?.takeIf { it.isFile }
+    private val gfx: SkiaGfx
+    private val painter: CreaturePainter
+    private var shaderStamp = 0L
+    private val shaderStatus = JLabel()
+    private val shaderError = JTextArea(4, 30)
+
+    // --- creature state ------------------------------------------------------------------------------------------
+    private var seed = initialSeed
+    private var seedGenome = Genome.from(seed)
+    private val numberOverrides = HashMap<String, Float>()
+    private var paletteOverride: Palette? = null
+    private var appendageOverride: Appendage? = null
+    private var feetOverride: Int? = null
+    private var genome = seedGenome
+    private var strands = Creature.DEFAULT_STRANDS
+    private var shaderOnly = false
+    private lateinit var creature: Creature
+    private var hidden = false
+
+    // --- view and time -----------------------------------------------------------------------------------------------
+    private var background = Background.BLACK
+    private var realSize = true
+    private var phoneDensity = 3.0
+    private var monitorDpi = 96.0
+    private var timeScale = 1f
+    private var paused = false
+    private var pacing = true
+    private var stepRequests = 0
+    private var simTime = 0.0
+    private var lastNs = 0L
+    private var pendingSec = 0f
+    private var gravityAngle = 0.0
+    private var shakeLeft = 0f
+    private var shakeSign = 1f
+
+    // fps over ~half-second windows
+    private var simFrames = 0
+    private var renderFrames = 0
+    private var fpsWindowNs = 0L
+    private var simFps = 0f
+    private var renderFps = 0f
+
+    // main view rect in layer pixels, for the mouse
+    private var mainX = 0f
+    private var mainY = 0f
+    private var mainW = 1
+    private var mainH = 1
+    private var fingerDown = false
+    private var lastMouseNs = 0L
+    private var lastMouseX = 0f
+    private var lastMouseY = 0f
+    private var mouseVx = 0f
+    private var mouseVy = 0f
+
+    // --- UI ------------------------------------------------------------------------------------------------------
+    private val frame = JFrame("LiveIsland tuner")
+    private val layer = SkiaLayer()
+    private val cards = JPanel(CardLayout())
+    private val seedField = JTextField(10)
+    private val readout = JTextArea(9, 40)
+    private val status = JLabel(" ")
+    private var syncing = false
+    private val numberRows = ArrayList<NumberRow>()
+    private lateinit var paletteBox: JComboBox<String>
+    private lateinit var appendageBox: JComboBox<Appendage>
+    private lateinit var feetBox: JComboBox<Int>
+    private lateinit var paletteSeeded: JLabel
+    private lateinit var appendageSeeded: JLabel
+    private lateinit var feetSeeded: JLabel
+    private val keepOverrides = JCheckBox("Keep overrides across seeds")
+    private val gallery = Gallery()
+
+    init {
+        val bundled = CreaturePainter.shaderSource()
+        val fromFile = shaderFile?.let { f -> runCatching { f.readText() }.getOrNull() }
+        gfx = SkiaGfx(bundled)
+        if (fromFile != null && fromFile != bundled) {
+            val err = gfx.setSource(fromFile)
+            showShaderResult(err, "loaded from source tree")
+        } else {
+            showShaderResult(null, if (shaderFile != null) "watching source file" else "bundled copy (no source file to watch)")
+        }
+        shaderStamp = shaderFile?.let { it.lastModified() xor it.length() } ?: 0L
+        painter = CreaturePainter(gfx)
+        rebuild()
+    }
+
+    fun show() {
+        monitorDpi = Toolkit.getDefaultToolkit().screenResolution.toDouble()
+
+        layer.renderDelegate = object : SkikoRenderDelegate {
+            override fun onRender(canvas: Canvas, width: Int, height: Int, nanoTime: Long) {
+                renderFrame(canvas, width, height)
+                layer.needRedraw()
+            }
+        }
+        installMouse()
+        installKeys()
+
+        cards.add(layer, "editor")
+        cards.add(gallery.panel, "gallery")
+
+        val side = buildPanel()
+        val scroll = JScrollPane(side).apply {
+            verticalScrollBar.unitIncrement = 16
+            preferredSize = Dimension(440, 900)
+            border = BorderFactory.createEmptyBorder()
+        }
+        frame.defaultCloseOperation = WindowConstants.EXIT_ON_CLOSE
+        frame.contentPane.layout = BorderLayout()
+        frame.contentPane.add(cards, BorderLayout.CENTER)
+        frame.contentPane.add(scroll, BorderLayout.EAST)
+        frame.setSize(1400, 950)
+        frame.setLocationRelativeTo(null)
+        frame.isVisible = true
+        layer.needRedraw()
+
+        Timer(250) { updateReadout() }.start()
+        if (shaderFile != null) Timer(300) { pollShader() }.start()
+    }
+
+    /** Self-check: after [afterSec], save what the window's SkiaLayer drew to [out], print the render API and exit. */
+    fun screenshotAndExit(out: File, afterSec: Float) {
+        Timer((afterSec * 1000).toInt()) {
+            val bitmap = layer.screenshot()
+            if (bitmap == null) {
+                System.err.println("Window screenshot failed (render info: ${layer.renderInfo})")
+                kotlin.system.exitProcess(1)
+            }
+            val image = org.jetbrains.skia.Image.makeFromBitmap(bitmap)
+            out.absoluteFile.parentFile?.mkdirs()
+            out.writeBytes(Offscreen.png(image))
+            println("Wrote ${out.absolutePath} (${bitmap.width}x${bitmap.height}); ${layer.renderInfo.lines().firstOrNull()}")
+            updateReadout()
+            println(readout.text)
+            kotlin.system.exitProcess(0)
+        }.apply { isRepeats = false }.start()
+    }
+
+    // ============================================================================================================
+    // Creature
+
+    private fun currentGenome(): Genome {
+        var g = seedGenome
+        for (f in GenomeFields.NUMBERS) numberOverrides[f.label]?.let { g = f.set(g, it) }
+        paletteOverride?.let { g = g.copy(palette = it) }
+        appendageOverride?.let { g = g.copy(appendage = it) }
+        feetOverride?.let { g = g.copy(feet = it) }
+        return g
+    }
+
+    /** New creature from the current genome; keeps mood, hidden and gravity. */
+    private fun rebuild() {
+        val mood = if (::creature.isInitialized) creature.baseMood else Mood.CONTENT
+        genome = currentGenome()
+        creature = Creature(genome, strandCount = strands).also {
+            it.setMood(mood)
+            it.setHidden(hidden)
+        }
+        applyGravity()
+        painter.bind(creature)
+        painter.drawStrands = !shaderOnly
+        fingerDown = false
+    }
+
+    private fun setSeed(s: Long) {
+        seed = s
+        seedGenome = Genome.from(s)
+        if (!keepOverrides.isSelected) {
+            numberOverrides.clear()
+            paletteOverride = null
+            appendageOverride = null
+            feetOverride = null
+        }
+        rebuild()
+        syncControls()
+    }
+
+    private fun applyGravity() {
+        creature.setGravity((STANDARD_G * sin(gravityAngle)).toFloat(), (STANDARD_G * cos(gravityAngle)).toFloat())
+    }
+
+    private fun shake() {
+        shakeLeft = SHAKE_SEC
+        shakeSign = -shakeSign
+        creature.setLinearAcceleration(30f * shakeSign, -12f)
+    }
+
+    // ============================================================================================================
+    // Rendering (EDT, called by Skiko every vsync)
+
+    private fun renderFrame(canvas: Canvas, width: Int, height: Int) {
+        val now = System.nanoTime()
+        val dt = if (lastNs == 0L) 1f / 60f else ((now - lastNs) / 1e9f).coerceIn(0f, MAX_DT)
+        lastNs = now
+        pendingSec += dt
+
+        // Pace like CreatureView: only step when the frame state's target rate says a frame is due.
+        val target = creature.frameState.targetFps
+        val due = when {
+            stepRequests > 0 -> true
+            !pacing || target == null -> true
+            target == 0f -> false
+            else -> pendingSec >= 1f / target - PACING_SLACK
+        }
+        if (target == 0f && pacing) pendingSec = 0f
+        if (due) {
+            var simDt = if (paused) 0f else pendingSec * timeScale
+            if (stepRequests > 0) {
+                simDt += Creature.FIXED_STEP
+                stepRequests--
+            }
+            pendingSec = 0f
+            if (shakeLeft > 0f) {
+                shakeLeft -= simDt
+                if (shakeLeft <= 0f) creature.setLinearAcceleration(0f, 0f)
+            }
+            creature.step(simDt)
+            painter.timeSec += simDt
+            simTime += simDt
+            simFrames++
+        }
+        renderFrames++
+        if (fpsWindowNs == 0L) fpsWindowNs = now
+        if (now - fpsWindowNs >= 500_000_000L) {
+            val span = (now - fpsWindowNs) / 1e9f
+            simFps = simFrames / span
+            renderFps = renderFrames / span
+            simFrames = 0
+            renderFrames = 0
+            fpsWindowNs = now
+        }
+
+        canvas.clear(0xFF1B1D22.toInt())
+        val scale = layer.contentScale
+        val m = 12f * scale
+        val frames = realSizeFrames(scale)
+        val columnW = if (realSize) frames.maxOf { it.second } + 2 * m else 0f
+        mainX = m
+        mainY = m
+        mainW = max(1, (width - columnW - 2 * m).toInt())
+        mainH = max(1, (height - 2 * m).toInt())
+        drawCreatureFrame(canvas, mainX, mainY, mainW, mainH)
+
+        if (realSize) {
+            var y = m
+            val x = width - columnW + m
+            for ((_, size) in frames) {
+                val s = size.toInt().coerceAtLeast(8)
+                drawCreatureFrame(canvas, x, y, s, s)
+                y += s + m
+            }
+        }
+    }
+
+    /** (label, size in layer px): 110 dp and 64 dp at physical size on this monitor, and 64 dp at 1:1 phone px. */
+    private fun realSizeFrames(contentScale: Float): List<Pair<String, Float>> = listOf(
+        "110 dp, physical" to (110.0 / 160.0 * monitorDpi * contentScale).toFloat(),
+        "64 dp, physical" to (64.0 / 160.0 * monitorDpi * contentScale).toFloat(),
+        "64 dp, phone pixels" to (64.0 * phoneDensity).toFloat(),
+    )
+
+    private fun drawCreatureFrame(canvas: Canvas, x: Float, y: Float, w: Int, h: Int) {
+        val save = canvas.save()
+        canvas.translate(x, y)
+        canvas.clipRect(Rect.makeWH(w.toFloat(), h.toFloat()))
+        background.draw(canvas, 0f, 0f, w.toFloat(), h.toFloat())
+        gfx.canvas = canvas
+        painter.draw(w, h)
+        canvas.restoreToCount(save)
+        outline.color = 0xFF3A3D45.toInt()
+        canvas.drawRect(x - 0.5f, y - 0.5f, x + w + 0.5f, y + h + 0.5f, outline)
+    }
+
+    private val outline = Paint().apply {
+        mode = PaintMode.STROKE
+        strokeWidth = 1f
+    }
+
+    // ============================================================================================================
+    // Input
+
+    private fun installMouse() {
+        val mouse = object : MouseAdapter() {
+            override fun mousePressed(e: MouseEvent) {
+                if (!SwingUtilities.isLeftMouseButton(e)) return
+                val (px, py) = toLayerPx(e)
+                if (px < mainX || py < mainY || px > mainX + mainW || py > mainY + mainH) return
+                fingerDown = true
+                lastMouseNs = System.nanoTime()
+                lastMouseX = px
+                lastMouseY = py
+                mouseVx = 0f
+                mouseVy = 0f
+                touch(TouchInput.Action.DOWN, px, py)
+            }
+
+            override fun mouseDragged(e: MouseEvent) {
+                if (!fingerDown) return
+                val (px, py) = toLayerPx(e)
+                val now = System.nanoTime()
+                val dt = ((now - lastMouseNs) / 1e9f).coerceAtLeast(1e-3f)
+                // Body units per second, lightly smoothed (Android's VelocityTracker does similar).
+                val vx = (px - lastMouseX) / painter.scale / dt
+                val vy = (py - lastMouseY) / painter.scale / dt
+                mouseVx = mouseVx * 0.4f + vx * 0.6f
+                mouseVy = mouseVy * 0.4f + vy * 0.6f
+                lastMouseNs = now
+                lastMouseX = px
+                lastMouseY = py
+                touch(TouchInput.Action.MOVE, px, py)
+            }
+
+            override fun mouseReleased(e: MouseEvent) {
+                if (!fingerDown || !SwingUtilities.isLeftMouseButton(e)) return
+                fingerDown = false
+                val (px, py) = toLayerPx(e)
+                touch(TouchInput.Action.UP, px, py)
+            }
+        }
+        layer.addMouseListener(mouse)
+        layer.addMouseMotionListener(mouse)
+        layer.canvas.cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+    }
+
+    private fun toLayerPx(e: MouseEvent): Pair<Float, Float> {
+        val s = layer.contentScale
+        return e.x * s to e.y * s
+    }
+
+    private fun touch(action: TouchInput.Action, px: Float, py: Float) {
+        painter.layout(mainW, mainH) // the painter's last layout may be a real-size frame
+        creature.onTouch(
+            TouchInput(
+                action = action,
+                x = painter.toBodyX(px - mainX),
+                y = painter.toBodyY(py - mainY),
+                vx = mouseVx,
+                vy = mouseVy,
+                timeMs = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    private fun installKeys() {
+        KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher { e ->
+            if (e.id != KeyEvent.KEY_PRESSED || !frame.isActive) return@addKeyEventDispatcher false
+            if (KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner is JTextComponent) {
+                return@addKeyEventDispatcher false
+            }
+            when (e.keyCode) {
+                KeyEvent.VK_S -> shake()
+                KeyEvent.VK_LEFT -> tilt(-TILT_STEP)
+                KeyEvent.VK_RIGHT -> tilt(TILT_STEP)
+                KeyEvent.VK_UP -> tiltTo(0.0)
+                KeyEvent.VK_DOWN -> tiltTo(PI)
+                KeyEvent.VK_SPACE -> pauseBox.doClick()
+                KeyEvent.VK_PERIOD -> stepRequests++
+                else -> return@addKeyEventDispatcher false
+            }
+            true
+        }
+    }
+
+    private fun tilt(by: Double) = tiltTo(gravityAngle + by)
+
+    private fun tiltTo(angle: Double) {
+        gravityAngle = angle
+        applyGravity()
+    }
+
+    // ============================================================================================================
+    // Side panel
+
+    private val pauseBox = JCheckBox("Pause (Space)")
+
+    private fun buildPanel(): JComponent {
+        val p = JPanel()
+        p.layout = BoxLayout(p, BoxLayout.Y_AXIS)
+        p.border = BorderFactory.createEmptyBorder(8, 8, 8, 8)
+
+        p.add(section("Mode"))
+        p.add(flow(
+            JButton("Editor").apply { addActionListener { showEditor() } },
+            JButton("Gallery").apply { addActionListener { showGallery() } },
+        ))
+
+        p.add(section("Seed"))
+        seedField.addActionListener { applySeedField() }
+        p.add(flow(
+            seedField,
+            JButton("Go").apply { addActionListener { applySeedField() } },
+            JButton("◀").apply { addActionListener { setSeed(seed - 1) } },
+            JButton("▶").apply { addActionListener { setSeed(seed + 1) } },
+            JButton("Random").apply { addActionListener { setSeed(Random.nextLong(1, 1_000_000)) } },
+        ))
+        p.add(flow(
+            JButton("Copy genome").apply { addActionListener { copyGenome() } },
+            JButton("Reset all to seed").apply { addActionListener { resetAll() } },
+        ))
+        p.add(flow(keepOverrides))
+
+        p.add(section("Genome (orange = outside the seeded range)"))
+        for (f in GenomeFields.NUMBERS) {
+            val row = NumberRow(f)
+            numberRows += row
+            p.add(row.panel)
+        }
+        paletteBox = JComboBox(Palettes.ALL.map { it.name }.toTypedArray())
+        paletteSeeded = JLabel()
+        paletteBox.addActionListener {
+            if (syncing) return@addActionListener
+            val picked = Palettes.byName(paletteBox.selectedItem as String) ?: return@addActionListener
+            val p2 = Palettes.applyLightTipRule(picked)
+            paletteOverride = if (p2 == seedGenome.palette) null else p2
+            rebuild()
+            syncControls()
+        }
+        p.add(choiceRow("palette", paletteBox, paletteSeeded) { paletteOverride = null })
+        appendageBox = JComboBox(Appendage.entries.toTypedArray())
+        appendageSeeded = JLabel()
+        appendageBox.addActionListener {
+            if (syncing) return@addActionListener
+            val a = appendageBox.selectedItem as Appendage
+            appendageOverride = if (a == seedGenome.appendage) null else a
+            rebuild()
+            syncControls()
+        }
+        p.add(choiceRow("appendage", appendageBox, appendageSeeded) { appendageOverride = null })
+        feetBox = JComboBox(arrayOf(0, 2))
+        feetSeeded = JLabel()
+        feetBox.addActionListener {
+            if (syncing) return@addActionListener
+            val v = feetBox.selectedItem as Int
+            feetOverride = if (v == seedGenome.feet) null else v
+            rebuild()
+            syncControls()
+        }
+        p.add(choiceRow("feet", feetBox, feetSeeded) { feetOverride = null })
+
+        p.add(section("Mood"))
+        val moods = JPanel(GridLayout(0, 4, 4, 4))
+        for (m in Mood.entries) {
+            moods.add(JButton(m.name.lowercase().replaceFirstChar { it.uppercase() }).apply {
+                margin = java.awt.Insets(2, 2, 2, 2)
+                addActionListener { creature.setMood(m) }
+            })
+        }
+        p.add(left(moods))
+
+        p.add(section("Strands"))
+        val strandBox = JComboBox(arrayOf("0 (shader only)", "48", "96", "200", "500"))
+        strandBox.selectedItem = "96"
+        strandBox.addActionListener {
+            val s = strandBox.selectedItem as String
+            shaderOnly = s.startsWith("0")
+            strands = if (shaderOnly) Creature.DEFAULT_STRANDS else s.toInt()
+            rebuild()
+        }
+        p.add(flow(strandBox))
+
+        p.add(section("View"))
+        val bgBox = JComboBox(Background.entries.map { it.label }.toTypedArray())
+        bgBox.addActionListener {
+            background = Background.entries[bgBox.selectedIndex]
+            gallery.refresh()
+        }
+        val realBox = JCheckBox("Real size", realSize).apply { addActionListener { realSize = isSelected } }
+        val hiddenBox = JCheckBox("Hidden").apply {
+            addActionListener {
+                hidden = isSelected
+                creature.setHidden(hidden)
+            }
+        }
+        p.add(flow(JLabel("Background"), bgBox, realBox, hiddenBox))
+        val density = JSpinner(SpinnerNumberModel(phoneDensity, 1.0, 5.0, 0.0625)).apply {
+            addChangeListener { phoneDensity = (value as Number).toDouble() }
+        }
+        val dpi = JSpinner(SpinnerNumberModel(monitorDpi, 50.0, 400.0, 1.0)).apply {
+            addChangeListener { monitorDpi = (value as Number).toDouble() }
+        }
+        p.add(flow(JLabel("Phone density"), density, JLabel("Monitor DPI"), dpi))
+        p.add(note(
+            "Right column: 110 dp and 64 dp frames at physical size (set your monitor's real DPI), then 64 dp at " +
+                "1:1 phone pixels (density = `adb shell wm density` / 160).",
+        ))
+
+        p.add(section("Time"))
+        val scaleLabel = JLabel("×1.00")
+        val scaleSlider = JSlider(0, 200, 100).apply {
+            addChangeListener {
+                timeScale = value / 100f
+                scaleLabel.text = "×%.2f".format(Locale.ROOT, timeScale)
+            }
+        }
+        pauseBox.addActionListener { paused = pauseBox.isSelected }
+        val pacingBox = JCheckBox("Phone frame pacing", pacing).apply { addActionListener { pacing = isSelected } }
+        p.add(flow(JLabel("Speed"), scaleSlider, scaleLabel))
+        p.add(flow(pauseBox, JButton("Step (.)").apply { addActionListener { stepRequests++ } }, pacingBox))
+
+        p.add(section("Input"))
+        p.add(note(
+            "Mouse = finger: click = boop, slow drag = stroke (PETTED), fast drags comb the fur, three quick clicks = " +
+                "ANNOYED. S = shake. ←/→ tilt gravity 15°, ↑ upright, ↓ upside down. Click the creature first so " +
+                "keys don't go to a text field.",
+        ))
+
+        p.add(section("Shader"))
+        p.add(note(shaderFile?.let { "Hot reload: ${it.path}" } ?: "No source file: run via ./gradlew :tuner:run to hot reload."))
+        p.add(flow(shaderStatus, JButton("Reload now").apply { addActionListener { pollShader(force = true) } }))
+        shaderError.isEditable = false
+        shaderError.lineWrap = true
+        shaderError.foreground = Color(0xE0, 0x50, 0x50)
+        shaderError.font = Font(Font.MONOSPACED, Font.PLAIN, 11)
+        p.add(left(JScrollPane(shaderError).apply { preferredSize = Dimension(400, 80) }))
+
+        p.add(section("State"))
+        readout.isEditable = false
+        readout.font = Font(Font.MONOSPACED, Font.PLAIN, 11)
+        p.add(left(readout))
+        p.add(left(status))
+        p.add(Box.createVerticalGlue())
+
+        syncControls()
+        return p
+    }
+
+    private fun applySeedField() {
+        seedField.text.trim().toLongOrNull()?.let { setSeed(it) }
+    }
+
+    private fun resetAll() {
+        numberOverrides.clear()
+        paletteOverride = null
+        appendageOverride = null
+        feetOverride = null
+        rebuild()
+        syncControls()
+    }
+
+    private fun copyGenome() {
+        val literal = GenomeFields.kotlinLiteral(genome)
+        try {
+            Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(literal), null)
+            status.text = "Copied Genome(...) for seed $seed to the clipboard (also printed to the console)."
+        } catch (e: IllegalStateException) {
+            status.text = "Clipboard unavailable; the literal is printed to the console."
+        }
+        println(literal)
+    }
+
+    /** Pushes the current genome and seeded values into every control without triggering listeners. */
+    private fun syncControls() {
+        syncing = true
+        seedField.text = seed.toString()
+        for (r in numberRows) r.sync()
+        paletteBox.selectedItem = genome.palette.name
+        paletteSeeded.text = "seed: ${seedGenome.palette.name}"
+        paletteSeeded.foreground = if (paletteOverride != null) OVERRIDDEN else Color.GRAY
+        appendageBox.selectedItem = genome.appendage
+        appendageSeeded.text = "seed: ${seedGenome.appendage}"
+        appendageSeeded.foreground = if (appendageOverride != null) OVERRIDDEN else Color.GRAY
+        feetBox.selectedItem = genome.feet
+        feetSeeded.text = "seed: ${seedGenome.feet}"
+        feetSeeded.foreground = if (feetOverride != null) OVERRIDDEN else Color.GRAY
+        syncing = false
+    }
+
+    private inner class NumberRow(val field: NumberField) {
+        val slider = JSlider(0, SLIDER_STEPS, 0)
+        val value = JLabel()
+        val seeded = JLabel()
+        val panel: JComponent
+
+        init {
+            slider.preferredSize = Dimension(150, slider.preferredSize.height)
+            if (field.isInt) {
+                slider.maximum = (field.max - field.min).toInt()
+                slider.snapToTicks = true
+            }
+            slider.addChangeListener {
+                if (syncing) return@addChangeListener
+                numberOverrides[field.label] = fromSlider(slider.value)
+                rebuild()
+                showValue()
+            }
+            val reset = JButton("↺").apply {
+                margin = java.awt.Insets(0, 4, 0, 4)
+                toolTipText = "Reset to the seeded value"
+                addActionListener {
+                    numberOverrides.remove(field.label)
+                    rebuild()
+                    syncControls()
+                }
+            }
+            value.preferredSize = Dimension(52, value.preferredSize.height)
+            seeded.preferredSize = Dimension(80, seeded.preferredSize.height)
+            panel = flow(JLabel(field.label).apply { preferredSize = Dimension(88, preferredSize.height) }, slider, value, seeded, reset)
+        }
+
+        private fun fromSlider(v: Int): Float =
+            if (field.isInt) field.min + v else field.min + (field.max - field.min) * v / SLIDER_STEPS
+
+        private fun toSlider(v: Float): Int =
+            if (field.isInt) Math.round(v - field.min) else Math.round((v - field.min) / (field.max - field.min) * SLIDER_STEPS)
+
+        fun sync() {
+            slider.value = toSlider(field.get(genome))
+            seeded.text = "seed " + fmt(field.get(seedGenome))
+            showValue()
+        }
+
+        private fun showValue() {
+            val v = field.get(genome)
+            value.text = fmt(v)
+            value.foreground = when {
+                !field.inSeedRange(v) -> Color(0xE0, 0x8A, 0x20)
+                field.label in numberOverrides -> OVERRIDDEN
+                else -> Color.DARK_GRAY
+            }
+        }
+
+        private fun fmt(v: Float) = if (field.isInt) Math.round(v).toString() else "%.3f".format(Locale.ROOT, v)
+    }
+
+    private fun choiceRow(label: String, box: JComponent, seeded: JLabel, reset: () -> Unit): JComponent =
+        flow(
+            JLabel(label).apply { preferredSize = Dimension(88, preferredSize.height) },
+            box,
+            seeded,
+            JButton("↺").apply {
+                margin = java.awt.Insets(0, 4, 0, 4)
+                addActionListener {
+                    reset()
+                    rebuild()
+                    syncControls()
+                }
+            },
+        )
+
+    private fun updateReadout() {
+        val c = creature
+        val target = c.frameState.targetFps?.let { "%.0f".format(Locale.ROOT, it) } ?: "system"
+        val f = c.face
+        readout.text = buildString {
+            append("state %-6s target %-6s sim %5.1f fps  render %5.1f fps\n".format(Locale.ROOT, c.frameState, target, simFps, renderFps))
+            append("mood ${c.mood} (base ${c.baseMood})  atRest ${c.isAtRest}  alpha %.2f\n".format(Locale.ROOT, c.alpha))
+            append("sim t %.1f s  speed ×%.2f%s\n".format(Locale.ROOT, simTime, timeScale, if (paused) "  PAUSED" else ""))
+            append("gravity %+.0f°  shake %s\n".format(Locale.ROOT, Math.toDegrees(gravityAngle), if (shakeLeft > 0f) "on" else "—"))
+            append("eyes L %.2f R %.2f  gaze %+.2f %+.2f  lower %.2f  lid %+.2f\n".format(
+                Locale.ROOT, f.leftOpen, f.rightOpen, f.gazeX, f.gazeY, f.lowerLid, f.lidAngle))
+            append("body sx %.3f sy %.3f tilt %+.3f  fur lift %+.2f agit %.2f\n".format(
+                Locale.ROOT, c.body.scaleX, c.body.scaleY, c.body.tilt, f.furLift, f.furAgitation))
+            val g = c.genome
+            append("seed=${g.seed} palette=${g.palette.name} appendage=${g.appendage} feet=${g.feet} tufts=${g.tuftCount}\n")
+            append("aspect=%.3f eye=%.3f spacing=%.3f line=%.3f fur=%.3f".format(
+                Locale.ROOT, g.bodyAspect, g.eyeSize, g.eyeSpacing, g.eyeLine, g.furLength))
+        }
+    }
+
+    // ============================================================================================================
+    // Shader hot reload
+
+    private fun pollShader(force: Boolean = false) {
+        val f = shaderFile ?: return
+        val stamp = f.lastModified() xor f.length()
+        if (!force && stamp == shaderStamp) return
+        shaderStamp = stamp
+        val text = runCatching { f.readText() }.getOrElse {
+            showShaderResult(it.toString(), "")
+            return
+        }
+        if (!force && text == gfx.source) return
+        showShaderResult(gfx.setSource(text), "reloaded")
+        gallery.refresh()
+    }
+
+    private fun showShaderResult(error: String?, what: String) {
+        val time = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"))
+        if (error == null) {
+            shaderStatus.text = "Shader OK, $what $time"
+            shaderStatus.foreground = Color(0x30, 0x90, 0x40)
+            shaderError.text = ""
+        } else {
+            shaderStatus.text = "Compile error $time (still showing the last good shader)"
+            shaderStatus.foreground = Color(0xC0, 0x40, 0x40)
+            shaderError.text = error
+            shaderError.caretPosition = 0
+        }
+    }
+
+    // ============================================================================================================
+    // Gallery
+
+    private fun showEditor() {
+        (cards.layout as CardLayout).show(cards, "editor")
+        lastNs = 0L
+        layer.needRedraw()
+    }
+
+    private fun showGallery() {
+        gallery.first = (seed / GALLERY_PAGE) * GALLERY_PAGE
+        gallery.refresh()
+        (cards.layout as CardLayout).show(cards, "gallery")
+    }
+
+    /** A page of seeds rendered offscreen on a worker thread (its own Skia surface and painter); click opens one. */
+    private inner class Gallery {
+        var first = 0L
+        private var generation = 0
+        private val grid = JPanel(GridLayout(GALLERY_ROWS, GALLERY_COLUMNS, 6, 6))
+        private val title = JLabel()
+        val panel = JPanel(BorderLayout())
+
+        init {
+            grid.background = Color(0x1B, 0x1D, 0x22)
+            panel.add(flow(
+                JButton("◀ Page").apply { addActionListener { first -= GALLERY_PAGE; refresh() } },
+                JButton("Page ▶").apply { addActionListener { first += GALLERY_PAGE; refresh() } },
+                title,
+            ), BorderLayout.NORTH)
+            panel.add(grid, BorderLayout.CENTER)
+        }
+
+        fun refresh() {
+            // Only re-render when the page, background or shader changed since the last render.
+            if (first == lastFirst && background == lastBg && gfx.source === lastSource) return
+            lastFirst = first
+            lastBg = background
+            lastSource = gfx.source
+            val gen = ++generation
+            title.text = "Seeds $first – ${first + GALLERY_PAGE - 1} (click to open, rendered at t = 0)"
+            grid.removeAll()
+            val labels = (0 until GALLERY_PAGE).map { i ->
+                val s = first + i
+                JLabel("$s", SwingConstants.CENTER).apply {
+                    foreground = Color.LIGHT_GRAY
+                    verticalTextPosition = SwingConstants.BOTTOM
+                    horizontalTextPosition = SwingConstants.CENTER
+                    cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+                    addMouseListener(object : MouseAdapter() {
+                        override fun mouseClicked(e: MouseEvent) {
+                            setSeed(s)
+                            showEditor()
+                        }
+                    })
+                }
+            }
+            labels.forEach { grid.add(it) }
+            grid.revalidate()
+            grid.repaint()
+            val source = gfx.source
+            val bg = background
+            val firstSeed = first
+            Thread({
+                val off = Offscreen(source)
+                for (i in 0 until GALLERY_PAGE) {
+                    if (generation != gen) return@Thread
+                    val img = off.render(Creature(Genome.from(firstSeed + i)), 0f, GALLERY_CELL, GALLERY_CELL, bg)
+                    val buffered = ImageIO.read(ByteArrayInputStream(Offscreen.png(img)))
+                    img.close()
+                    SwingUtilities.invokeLater { if (generation == gen) labels[i].icon = ImageIcon(buffered) }
+                }
+            }, "tuner-gallery").apply { isDaemon = true }.start()
+        }
+
+        private var lastFirst = Long.MIN_VALUE
+        private var lastBg: Background? = null
+        private var lastSource: String? = null
+    }
+
+    // ============================================================================================================
+    // Small Swing helpers
+
+    private fun section(title: String) = left(JLabel(title).apply {
+        font = font.deriveFont(Font.BOLD, 13f)
+        border = BorderFactory.createEmptyBorder(10, 0, 2, 0)
+    })
+
+    private fun note(text: String) = left(JTextArea(text).apply {
+        isEditable = false
+        lineWrap = true
+        wrapStyleWord = true
+        isOpaque = false
+        font = Font(Font.SANS_SERIF, Font.PLAIN, 11)
+        columns = 38
+    })
+
+    private fun flow(vararg items: JComponent) = left(JPanel(FlowLayout(FlowLayout.LEFT, 4, 1)).apply {
+        for (i in items) add(i)
+    })
+
+    private fun left(c: JComponent): JComponent {
+        c.alignmentX = JComponent.LEFT_ALIGNMENT
+        c.maximumSize = Dimension(Int.MAX_VALUE, c.preferredSize.height)
+        return c
+    }
+
+    private companion object {
+        const val STANDARD_G = 9.81
+        const val TILT_STEP = PI / 12
+        const val SHAKE_SEC = 0.12f
+        const val MAX_DT = 1f / 15f
+        const val PACING_SLACK = 0.004f
+        const val SLIDER_STEPS = 1000
+        const val GALLERY_COLUMNS = 4
+        const val GALLERY_ROWS = 3
+        const val GALLERY_PAGE = GALLERY_COLUMNS * GALLERY_ROWS
+        const val GALLERY_CELL = 200
+        val OVERRIDDEN = Color(0x30, 0x70, 0xD0)
+    }
+}

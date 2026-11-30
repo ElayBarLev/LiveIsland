@@ -3,9 +3,13 @@ agp = "9.5.0"
 # Matches the Kotlin Gradle plugin AGP 9.5 depends on, so built-in Kotlin and :core use the same compiler.
 kotlin = "2.2.10"
 androidx-core = "1.19.1"
+# Desktop tuner only (Apache-2.0). Never a dependency of :app.
+skiko = "0.156.1"
 
 [libraries]
 androidx-core = { module = "androidx.core:core", version.ref = "androidx-core" }
+skiko-awt = { module = "org.jetbrains.skiko:skiko-awt", version.ref = "skiko" }
+skiko-awt-runtime-linux-x64 = { module = "org.jetbrains.skiko:skiko-awt-runtime-linux-x64", version.ref = "skiko" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

@@ -49,7 +49,7 @@ class CreaturePainterTest {
         c.step(0.1f)
         painter.bind(c)
         painter.draw(400, 400)
-        val declared = Regex("""uniform\s+\w+\s+(\w+)""").findAll(CreaturePainter.shaderSource()).map { it.groupValues[1] }.toSet()
+        val declared = Regex("""(?m)^\s*(?:layout\(\w+\)\s+)?uniform\s+\w+\s+(\w+)""").findAll(CreaturePainter.shaderSource()).map { it.groupValues[1] }.toSet()
         assertEquals(declared, gfx.uniforms, "painter uniforms vs creature.agsl")
         assertEquals(1, gfx.shaderRects)
         assertTrue(gfx.lineFloats > 0)

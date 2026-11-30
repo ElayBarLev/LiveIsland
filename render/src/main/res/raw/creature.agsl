@@ -1,0 +1,213 @@
+// LiveIsland creature body: one SDF mass with a fuzzy, noise-feathered fur edge.
+//
+// Body space (see core Creature): origin at the body centre, +x right, +y down, unit = body half-width.
+// The rim sits at x^2 + (y*aspect)^2 = 1. Eyes and visible strands are drawn on Canvas on top of this.
+//
+// Adreno notes (docs/research/02): colour maths in half; coordinates and noise lattice in float, because
+// half cannot hold angle*frequency products with enough fractional precision. No discard: everything
+// outside the creature returns transparent black. Output is premultiplied.
+
+uniform float2 uCenter;    // body origin in px
+uniform float uScale;      // px per body unit
+uniform float4 uPose;      // offsetX, offsetY, scaleX, scaleY (body pose and mood squash combined)
+uniform float uTilt;       // radians, clockwise on screen
+uniform float uAspect;     // genome width:height
+uniform float uFurLen;     // body units, already scaled by mood fur lift
+uniform float uTufts;      // integer: noise cells around the rim
+uniform float uAppendage;  // 0 none, 1 round ears, 2 soft pointy ears, 3 antenna, 4 tiny horns
+uniform float uFeet;       // 0 or 2
+uniform float uTime;       // seconds, only used for fur agitation
+uniform float uAgitation;  // 0..1
+uniform float uSeedOff;    // per-seed noise offset
+uniform float uGlow;       // 0..1 rim glow for dark palettes
+uniform float uBreath;     // -1..1
+uniform float2 uRim[24];   // per-angle-bucket fur displacement from the guide strands: (radial, tangential)
+
+layout(color) uniform half4 uBody;
+layout(color) uniform half4 uTip;
+layout(color) uniform half4 uAccent;
+
+const float TAU = 6.2831853;
+const float RIM_N = 24.0;
+
+// Cheap lattice hash, 0..1.
+float hash(float2 q) {
+    float3 r = fract(float3(q.x, q.y, q.x + q.y + uSeedOff) * float3(0.1373, 0.2711, 0.0919));
+    r += dot(r, r.yzx + 23.17);
+    return fract((r.x + r.y) * r.z);
+}
+
+// Value noise that wraps every `period` cells along x, so it is seamless around the rim.
+float wrapNoise(float2 u, float period) {
+    float2 i = floor(u);
+    float2 f = fract(u);
+    float2 w = f * f * (3.0 - 2.0 * f);
+    float x0 = mod(i.x, period);
+    float x1 = mod(i.x + 1.0, period);
+    float a = hash(float2(x0, i.y));
+    float b = hash(float2(x1, i.y));
+    float c = hash(float2(x0, i.y + 1.0));
+    float d = hash(float2(x1, i.y + 1.0));
+    return mix(mix(a, b, w.x), mix(c, d, w.x), w.y);
+}
+
+// Three octaves around the rim (a01 in 0..1) and along the normal (r in body units).
+float furFbm(float a01, float r) {
+    float per = uTufts;
+    float fy = 9.0;
+    float amp = 0.5;
+    float n = 0.0;
+    for (int o = 0; o < 3; o++) {
+        n += amp * wrapNoise(float2(a01 * per, r * fy), per);
+        per *= 2.0;
+        fy *= 2.0;
+        amp *= 0.5;
+    }
+    return n * 1.142857; // 1 / 0.875
+}
+
+// Smooth union. Within band k the union is pulled in by k*bump(t), t = |a-b|/k, with
+// bump(t) = (1-t)^2 (5-2t) / 24. bump'(0) = -1/2 cancels min()'s kink; bump(1) = bump'(1) = 0.
+float blend(float a, float b, float k) {
+    float t = clamp(abs(a - b) / k, 0.0, 1.0);
+    float u = 1.0 - t;
+    return min(a, b) - k * u * u * (5.0 - 2.0 * t) * 0.0416667;
+}
+
+// Ellipse distance, first order: f = |p/r| - 1, d ~ f / |grad f|.
+float ellipseDist(float2 p, float2 r) {
+    float k0 = length(p / r);
+    float k1 = length(p / (r * r));
+    return k0 * (k0 - 1.0) / max(k1, 1e-4);
+}
+
+// Segment from a to b whose radius tapers from ra to rb.
+float taperedSeg(float2 p, float2 a, float2 b, float ra, float rb) {
+    float2 pa = p - a;
+    float2 ba = b - a;
+    float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+    return length(pa - ba * h) - mix(ra, rb, h);
+}
+
+// Interpolated strand displacement for this angle: a tent filter over the 24 buckets.
+float2 rimOffset(float ang) {
+    float2 acc = float2(0.0);
+    float bucket = TAU / RIM_N;
+    for (int i = 0; i < 24; i++) {
+        float da = mod(ang - float(i) * bucket + 3.14159265, TAU) - 3.14159265;
+        float w = max(0.0, 1.0 - abs(da) / bucket);
+        acc += uRim[i] * w;
+    }
+    return acc;
+}
+
+half4 main(float2 fragCoord) {
+    float px = 1.0 / uScale; // one pixel in body units
+
+    // Screen -> body space: undo offset, tilt, then squash (about the body centre).
+    float2 p = (fragCoord - uCenter) * px - uPose.xy;
+    float cs = cos(uTilt);
+    float sn = sin(uTilt);
+    p = float2(cs * p.x + sn * p.y, -sn * p.x + cs * p.y);
+    p /= uPose.zw;
+
+    float H = 1.0 / uAspect;
+    float2 q = float2(abs(p.x), p.y); // mirrored for paired parts
+
+    // --- furry mass ---------------------------------------------------------
+    // `crease` records how much the smooth unions pulled the surface in (0..1), for contact shading.
+    float d = ellipseDist(p, float2(1.0, H));
+    float crease = 0.0;
+    if (uAppendage > 0.5 && uAppendage < 1.5) {
+        // Round ears sitting on the rim about 40 degrees off vertical.
+        float e = length(q - float2(0.62, -0.80 * H - 0.10)) - 0.23;
+        float m = min(d, e);
+        d = blend(d, e, 0.12);
+        crease = max(crease, (m - d) / 0.025);
+    } else if (uAppendage > 1.5 && uAppendage < 2.5) {
+        float e = taperedSeg(q, float2(0.50, -0.78 * H), float2(0.80, -H - 0.30), 0.22, 0.06);
+        float m = min(d, e);
+        d = blend(d, e, 0.10);
+        crease = max(crease, (m - d) / 0.021);
+    } else if (uAppendage > 2.5 && uAppendage < 3.5) {
+        d = min(d, length(p - float2(0.12, -H - 0.44)) - 0.10); // antenna ball
+    }
+    if (uFeet > 0.5) {
+        float e = ellipseDist(q - float2(0.42, 0.93 * H), float2(0.22, 0.13));
+        float m = min(d, e);
+        d = blend(d, e, 0.07);
+        crease = max(crease, (m - d) / 0.0146);
+    }
+    crease = clamp(crease, 0.0, 1.0);
+
+    // --- bare parts (stalk, horns): crisp, under the fur ------------------
+    float bare = 1e3;
+    if (uAppendage > 2.5 && uAppendage < 3.5) {
+        bare = taperedSeg(p, float2(0.0, -0.9 * H), float2(0.11, -H - 0.38), 0.035, 0.028);
+    } else if (uAppendage > 3.5) {
+        bare = taperedSeg(q, float2(0.36, -0.86 * H), float2(0.50, -H - 0.20), 0.10, 0.025);
+    }
+    float bareA = 1.0 - smoothstep(-px, px, bare);
+
+    float ang = atan(p.y, p.x);
+    float a01 = ang / TAU + 0.5;
+    float furLen = uFurLen;
+
+    // --- fur edge -------------------------------------------------------------
+    float2 rim = d > -0.25 ? rimOffset(ang) : float2(0.0);
+    float along = clamp(d / max(furLen, 1e-3), 0.0, 2.0); // 0 at the skin, 1 at a nominal tip
+    // Strands bent sideways lean the fur; the lean grows toward the tips.
+    float lean = rim.y * along / TAU;
+    float jitter = uAgitation * 0.03 * sin(uTime * 9.0 + a01 * 40.0);
+    float aa = a01 + lean + jitter;
+    float n = furFbm(aa, d);
+    // Locks: a smoothed triangle wave around the rim, wobbled by the noise and curling toward the tips.
+    float phase = aa * uTufts + 0.8 * (n - 0.5) + along * along * 0.15;
+    float lock = 1.0 - abs(fract(phase) * 2.0 - 1.0);
+    lock = lock * lock * (3.0 - 2.0 * lock);
+    // Fine hairs: streaks that vary slowly along the normal.
+    float hair = wrapNoise(float2((aa + lean * 0.4) * 180.0, along * 1.2 + uTime * uAgitation * 2.0), 180.0);
+    float hairMask = smoothstep(0.25, 0.75, hair);
+
+    float edge = max(furLen * (0.25 + 0.85 * lock * (0.6 + 0.6 * n)) + rim.x, 0.0);
+    float soft = max(px, furLen * 0.07);
+    float core = 1.0 - smoothstep(edge - soft, edge + soft, d);
+    // Each lock frays into separate hairs toward its tip.
+    float tipZone = smoothstep(edge * 0.3, edge + 1e-4, d);
+    core *= mix(1.0, hairMask, tipZone * 0.85);
+    // Loose wisps beyond the locks.
+    float wispLen = max(furLen * 1.7 + rim.x, 1e-3);
+    float wisp = (1.0 - smoothstep(0.0, wispLen, d)) * hairMask * 0.45;
+    float alpha = max(core, wisp);
+
+    // --- colour ---------------------------------------------------------------
+    half3 col = uBody.rgb;
+    // Key light from the upper left, soft shade underneath.
+    half light = half(clamp(0.55 - 0.32 * p.y / H - 0.12 * p.x, 0.0, 1.0));
+    col *= mix(half(0.84), half(1.07), light);
+    // Fine radial fur strokes inside the body, fading out toward the centre.
+    half inner = half(smoothstep(-0.55, -0.03, d));
+    half stroke = half(wrapNoise(float2(a01 * 120.0, d * 6.0 + uBreath * 0.05), 120.0));
+    col *= 1.0 - inner * half(0.08) * stroke;
+    // Fake AO: the fur band darkens between locks and toward the skin; creases darken where parts meet.
+    half band = half(smoothstep(-furLen * 1.8, furLen * 0.3, d));
+    half ao = mix(half(0.66), half(1.0), half(lock * (0.6 + 0.4 * n)));
+    col *= mix(half(1.0), ao, band);
+    col *= 1.0 - half(0.22 * crease);
+    // Lighter tips, strongest along the hairs.
+    half tipT = half(smoothstep(-furLen * 0.6, edge + soft, d) * (0.55 + 0.45 * hairMask));
+    col = mix(col, uTip.rgb, tipT * half(0.85));
+
+    half a = half(clamp(alpha, 0.0, 1.0));
+
+    // Bare parts sit under the fur.
+    half3 bareCol = uAccent.rgb * mix(half(0.80), half(1.10), light);
+    half3 outCol = col * a + bareCol * half(bareA) * (1.0 - a);
+    half outA = a + half(bareA) * (1.0 - a);
+
+    // Faint rim glow (dark palettes) behind everything.
+    half g = half(uGlow * 0.30 * exp(-max(d - furLen, 0.0) * 14.0));
+    outCol += uTip.rgb * g * (1.0 - outA);
+    outA += g * (1.0 - outA);
+    return half4(outCol, outA);
+}

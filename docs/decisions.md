@@ -23,6 +23,10 @@ lives in an overlay near the camera hole and reacts on-device to what's on scree
 | Dev machine | Elay's PC running **CachyOS** (Arch, fish shell), with **Claude Code** on the PC |
 | CI | **No GitHub Actions.** Build, test and release from the PC (workflow removed 30 Nov 2026) |
 | Distribution | Obtainium from GitHub Releases was used for v1.0.3. Future releases are uploaded manually from the PC |
+| Hole shape | The hair ball wraps whatever the camera hole looks like: a circle normally, and the **pill** shape when the system island (Fluid Cloud capsule) expands around it, morphing smoothly between the two (30 Nov 2026) |
+| Hair | **Strands only**: every bit of hair is a simulated/drawn strand, no shader fur mass or layered lock textures (30 Nov 2026) |
+| Arms | **Hidden in idle**; they come out only for certain emotes and reactions (30 Nov 2026) |
+| Eyes | Several styles are prototyped side by side; Elay picks (30 Nov 2026) |
 | Language | **Kotlin everywhere** for new modules; the Java tester is ported to Kotlin in wave 1 (30 Nov 2026) |
 | minSdk | **33**, AGSL only, no Canvas fallback renderer (30 Nov 2026) |
 | Wave 1 brain | **Rules + hand-written EN/HE quip bank**. No models in the app; llama.cpp is only benchmarked (30 Nov 2026) |

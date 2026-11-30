@@ -25,7 +25,24 @@ data class Genome(
     val feet: Int,
     val palette: Palette,
     val temperament: Temperament,
-)
+) {
+    companion object {
+        /** A fixed, mid-range creature for tests and the lab. M1 adds `from(seed)`. */
+        val DEFAULT = Genome(
+            seed = 0L,
+            bodyAspect = 1.0f,
+            eyeSize = 0.22f,
+            eyeSpacing = 0.55f,
+            eyeLine = 0.55f,
+            furLength = 0.07f,
+            tuftCount = 18,
+            appendage = Appendage.ROUND_EARS,
+            feet = 2,
+            palette = Palette("cream", body = 0xFFF2E6D0.toInt(), tip = 0xFFFFF8EC.toInt(), eye = 0xFF2A2230.toInt(), eyeHighlight = 0xFFFFFFFF.toInt()),
+            temperament = Temperament(stiffness = 180f, damping = 0.45f, blinkMeanSec = 4f, saccadeRate = 0.4f, curiosity = 0.5f),
+        )
+    }
+}
 
 enum class Appendage { NONE, ROUND_EARS, SOFT_POINTY_EARS, ANTENNA, TINY_HORNS }
 

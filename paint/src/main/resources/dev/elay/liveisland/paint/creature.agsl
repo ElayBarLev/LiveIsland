@@ -1,5 +1,8 @@
 // LiveIsland creature body: one SDF mass with a fuzzy, noise-feathered fur edge.
 //
+// Shared: Android compiles this with RuntimeShader, the desktop tuner (:tuner) with Skia's RuntimeEffect, and the
+// tuner hot-reloads this file. Keep it valid for both (AGSL is SkSL); uniform names must match CreaturePainter.
+//
 // Body space (see core Creature): origin at the body centre, +x right, +y down, unit = body half-width.
 // The rim sits at x^2 + (y*aspect)^2 = 1. Eyes and visible strands are drawn on Canvas on top of this.
 //

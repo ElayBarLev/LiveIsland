@@ -23,7 +23,10 @@ scripts/phone.sh run               # install + launch the debug app (id dev.elay
 scripts/phone.sh grant             # appops grants for overlay / usage access while developing
 scripts/phone.sh log               # NotificationService (promotion, "Shedding") + our logs
 ./gradlew assembleRelease          # signed with the local release key (see Signing)
+./gradlew :tuner:run               # desktop creature tuner (Skiko); --args="--snapshot out.png --seed 7" renders headlessly
 ```
+
+The tuner draws with the same `:paint` code as the phone, so tune the look there. See `docs/tuner.md`.
 
 The build fails if the merged manifest gains `INTERNET` (`check<Variant>NoInternet`). The phone may still have the
 Obtainium build, which is signed with the burned key, so remove it once: `scripts/phone.sh uninstall-old`.
@@ -33,7 +36,12 @@ Obtainium build, which is signed with the burned key, so remove it once: `script
 - Gradle 9.8.2 wrapper, AGP 9.5.0 (new DSL, built-in Kotlin), Kotlin 2.2.10 (matches AGP's KGP), version catalog in
   `gradle/libs.versions.toml`. compileSdk/targetSdk 37, **minSdk 33**, Java 17 bytecode.
 - **Kotlin only.** Plain `android.app.Activity`, views built in code (`app/.../Ui.kt` helpers), no AppCompat.
-- Modules: `:core` (pure Kotlin/JVM, no `android.*`), `:render`, `:platform`, `:oem`, `:app`. See `docs/plan-wave-1.md`.
+- Modules: `:core` (pure Kotlin/JVM, no `android.*`), `:paint` (pure Kotlin/JVM: `CreaturePainter` over a tiny `Gfx`
+  interface, plus `creature.agsl` as a classpath resource), `:render` (Android `AndroidGfx` backend + `CreatureView`),
+  `:platform`, `:oem`, `:app`, and the dev-only desktop `:tuner` (Skiko 0.156.1, Apache-2.0; never a dependency of `:app`).
+  See `docs/plan-wave-1.md` and `docs/tuner.md`.
+- All creature drawing lives in `paint/.../CreaturePainter.kt`; the shader is `paint/src/main/resources/dev/elay/liveisland/paint/creature.agsl`.
+  Change them there, never in a backend.
 - Only Android dependency: `androidx.core:core:1.19.1` (NotificationCompat, ProgressStyle, MetricStyle), in `:platform`.
 - `platform/.../live/LiveUpdates.kt` posts the Live Updates. `app/.../LiveUpdateTesterActivity.kt` is the tester UI.
 

@@ -28,7 +28,7 @@ class CreatureView @JvmOverloads constructor(
     attrs: AttributeSet? = null,
 ) : View(context, attrs) {
 
-    private val renderer = CreatureRenderer.create(context)
+    private val renderer = CreatureRenderer.create()
 
     /** The creature drawn here. Setting it rebinds the renderer and wakes the loop. */
     var creature: Creature = Creature(Genome.DEFAULT)

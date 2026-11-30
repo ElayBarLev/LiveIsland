@@ -108,7 +108,7 @@ class SeedGalleryActivity : Activity() {
 
     /** One background thread renders the page seed by seed through HWUI (a recorded Picture → hardware bitmap). */
     private fun renderPage(first: Long, size: Int) {
-        val renderer = CreatureRenderer.create(this)
+        val renderer = CreatureRenderer.create()
         worker = Thread({
             for (seed in first until first + PAGE) {
                 if (Thread.currentThread().isInterrupted) return@Thread

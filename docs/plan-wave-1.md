@@ -23,13 +23,15 @@ only** (no Canvas fallback renderer), **rules + quip bank** for the brain (no mo
 
 ```
 :core      pure Kotlin/JVM, no Android. Genome, mood, physics, frame-rate state machine, brain. Unit-tested on the PC.
-:render    Android library. CreatureView (AGSL body + Canvas eyes + Canvas strands). Depends on :core.
+:paint     pure Kotlin/JVM. CreaturePainter (shader body, strands, eyes) over the Gfx interface; creature.agsl resource.
+:render    Android library. AndroidGfx (Canvas + RuntimeShader), CreatureRenderer, CreatureView. Depends on :paint.
+:tuner     desktop dev tool (Skiko + Swing): the same painter on the PC, shader hot reload, headless snapshots.
 :platform  Android library. Foreground service, overlay host, signals, persistence, Live Updates. Plain Android APIs only.
 :oem       Android library. OemAdapter interface + generic and ColorOS adapters. Detects by intent resolution, not brand.
 :app       Activities only: onboarding, creature lab, seed gallery, calibration, transparency screen, the Live Update tester.
 ```
 
-Dependency direction: `app → platform → render → core`, and `app → oem`, `platform → oem` (interface only). `:core` never
+Dependency direction: `app → platform → render → paint → core`, `tuner → paint` (nothing depends on `:tuner`), and `app → oem`, `platform → oem` (interface only). `:core` never
 imports `android.*`. That keeps its tests fast on the PC and the logic portable.
 
 ## Milestones

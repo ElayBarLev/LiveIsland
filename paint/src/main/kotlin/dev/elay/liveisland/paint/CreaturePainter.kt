@@ -51,9 +51,13 @@ class CreaturePainter(private val gfx: Gfx) {
     /** One child's points: body space, then posed px (with the Chaikin pass when magnified). */
     private var raw = FloatArray(0)
     private var pts = FloatArray(0)
-    /** Hair vertices per layer: 3 per strand point (left edge, centre, right edge). */
-    private val hairPos = Array(HairChildren.LAYERS) { FloatArray(0) }
-    private val hairCol = Array(HairChildren.LAYERS) { IntArray(0) }
+    /**
+     * Hair vertices per layer and per chunk of [STRIP_CHUNK] strands: 3 per strand point (left edge, centre, right
+     * edge). Each chunk has its own arrays and is drawn from vertex 0: Android's `drawVertices` crashed (SIGSEGV in
+     * SkVertices::MakeCopy, API 37 emulator) when given a non-zero vertex offset.
+     */
+    private var hairPos = Array(HairChildren.LAYERS) { emptyArray<FloatArray>() }
+    private var hairCol = Array(HairChildren.LAYERS) { emptyArray<IntArray>() }
     private val hairStrands = IntArray(HairChildren.LAYERS)
     /** Points per strand this frame, and the static index buffers for both point counts. */
     private var hairPoints = 0
@@ -124,11 +128,11 @@ class CreaturePainter(private val gfx: Gfx) {
             boundChildren = childCount
             val maxPts = 2 * f.perStrand // with the Chaikin pass
             for (layer in 0 until HairChildren.LAYERS) {
-                val verts = ch.perLayer[layer] * maxPts * 3
-                if (hairCol[layer].size != verts) {
-                    hairPos[layer] = FloatArray(verts * 2)
-                    hairCol[layer] = IntArray(verts)
+                val chunks = (ch.perLayer[layer] + STRIP_CHUNK - 1) / STRIP_CHUNK
+                hairPos[layer] = Array(chunks) { k ->
+                    FloatArray(min(STRIP_CHUNK, ch.perLayer[layer] - k * STRIP_CHUNK) * maxPts * 3 * 2)
                 }
+                hairCol[layer] = Array(chunks) { k -> IntArray(min(STRIP_CHUNK, ch.perLayer[layer] - k * STRIP_CHUNK) * maxPts * 3) }
             }
             indicesPlain = stripIndices(f.perStrand)
             indicesSmooth = stripIndices(maxPts)
@@ -370,9 +374,10 @@ class CreaturePainter(private val gfx: Gfx) {
 
     /** One strand ([pts], [np] points) → three vertices per point in [layer]'s buffers. */
     private fun emitStrip(layer: Int, np: Int, row: Int) {
-        val pos = hairPos[layer]
-        val col = hairCol[layer]
-        var v = hairStrands[layer] * np * 3
+        val strand = hairStrands[layer]
+        val pos = hairPos[layer][strand / STRIP_CHUNK]
+        val col = hairCol[layer][strand / STRIP_CHUNK]
+        var v = (strand % STRIP_CHUNK) * np * 3
         for (i in 0 until np) {
             // Direction along the strand (central difference), and its normal.
             val a = if (i == 0) 0 else i - 1
@@ -414,10 +419,12 @@ class CreaturePainter(private val gfx: Gfx) {
         val perStrand = np * 3
         var first = 0
         val total = hairStrands[layer]
+        var chunk = 0
         while (first < total) {
             val count = min(STRIP_CHUNK, total - first)
-            gfx.drawTriangles(hairPos[layer], hairCol[layer], first * perStrand, count * perStrand, indices, count * (np - 1) * 12)
+            gfx.drawTriangles(hairPos[layer][chunk], hairCol[layer][chunk], 0, count * perStrand, indices, count * (np - 1) * 12)
             first += count
+            chunk++
         }
     }
 

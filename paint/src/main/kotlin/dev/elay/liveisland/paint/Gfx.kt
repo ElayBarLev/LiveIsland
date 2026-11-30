@@ -40,7 +40,8 @@ interface Gfx {
      * Gouraud-shaded triangles, like `Canvas.drawVertices(VertexMode.TRIANGLES, …)` with an opaque white paint and
      * MODULATE: [vertexCount] vertices starting at vertex [firstVertex] (x, y pairs in [positions] and 0xAARRGGBB
      * unpremultiplied in [colors]), joined by the first [indexCount] [indices], which count from [firstVertex].
-     * Not antialiased: soften edges with transparent edge vertices. [vertexCount] ≤ 65 536.
+     * Not antialiased: soften edges with transparent edge vertices. [vertexCount] ≤ 65 536. Prefer [firstVertex] = 0:
+     * Android's drawVertices crashed natively with a non-zero offset on the API 37 emulator.
      */
     fun drawTriangles(positions: FloatArray, colors: IntArray, firstVertex: Int, vertexCount: Int, indices: ShortArray, indexCount: Int)
 

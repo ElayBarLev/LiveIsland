@@ -23,6 +23,14 @@
         </activity>
 
         <activity
+            android:name=".CreatureLabActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".SeedGalleryActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".LiveUpdateTesterActivity"
             android:exported="false"
             android:launchMode="singleTop" />

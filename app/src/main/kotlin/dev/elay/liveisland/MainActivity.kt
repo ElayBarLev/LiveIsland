@@ -14,6 +14,12 @@ class MainActivity : Activity() {
             addView(text("A little friend that lives by the camera hole. Work in progress.").apply {
                 setPadding(0, dp(8), 0, dp(12))
             })
+            addView(button("Creature lab") {
+                startActivity(Intent(this@MainActivity, CreatureLabActivity::class.java))
+            })
+            addView(button("Seed gallery") {
+                startActivity(Intent(this@MainActivity, SeedGalleryActivity::class.java))
+            })
             addView(button("Live Update tester") {
                 startActivity(Intent(this@MainActivity, LiveUpdateTesterActivity::class.java))
             })

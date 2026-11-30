@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug builds only: let adb launch the lab and gallery directly (smoke tests, screenshots), e.g.
+     adb shell am start -n dev.elay.liveisland.debug/dev.elay.liveisland.CreatureLabActivity -\-el seed 7 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <application>
+        <activity
+            android:name="dev.elay.liveisland.CreatureLabActivity"
+            android:exported="true"
+            tools:replace="android:exported" />
+        <activity
+            android:name="dev.elay.liveisland.SeedGalleryActivity"
+            android:exported="true"
+            tools:replace="android:exported" />
+    </application>
+</manifest>

@@ -1,5 +1,8 @@
 package dev.elay.liveisland.core
 
+import dev.elay.liveisland.core.body.Anatomy
+import dev.elay.liveisland.core.body.ArmPose
+import dev.elay.liveisland.core.body.Arms
 import dev.elay.liveisland.core.frame.FrameState
 import dev.elay.liveisland.core.frame.FrameStateMachine
 import dev.elay.liveisland.core.mood.Blinker
@@ -11,6 +14,7 @@ import dev.elay.liveisland.core.mood.MoodVector
 import dev.elay.liveisland.core.mood.Saccades
 import dev.elay.liveisland.core.physics.BodyJiggle
 import dev.elay.liveisland.core.physics.DftlSolver
+import dev.elay.liveisland.core.physics.HairGroom
 import dev.elay.liveisland.core.physics.StrandField
 import dev.elay.liveisland.core.seed.Genome
 import dev.elay.liveisland.core.seed.SplitMix64
@@ -22,15 +26,19 @@ import kotlin.math.sqrt
 
 /**
  * The one object the renderer and the platform talk to. It owns the face (mood springs, blinks, saccades), the
- * body pose (breathing, jiggle) and the fur guide strands, and advances them all in [step].
+ * body pose (breathing, jiggle), the hair guide strands and the tiny arms, and advances them all in [step].
  *
- * **Coordinates ("body space"):** origin at the body centre, +x right, +y down (screen convention), unit = body
- * half-width. The rim sits at roughly x² + (y·aspect)² = 1. The renderer maps body space to pixels.
+ * **The creature:** no visible body. The camera hole is its body: a ball of hair grows all around the hole, two eyes
+ * sit in the hair below it and two tiny arms poke out of the sides. [anatomy] says where everything is.
+ *
+ * **Coordinates ("body space"):** origin at the camera hole centre, +x right, +y down (screen convention), unit =
+ * the hole radius, so the creature scales with the calibrated cutout. The renderer maps body space to pixels.
  *
  * **Who draws what:** [body] is the *final* whole-body transform (mood squash and scale, jiggle and breathing are
- * already folded in), so apply it to the body, the eyes and the strands alike. [face]'s `bodySquash`/`bodyScale`
- * are informational copies of the mood springs; don't apply them a second time. Strands stay in un-posed body
- * space with their roots on the rim.
+ * already folded in) about [BodyPose.pivotX]/[BodyPose.pivotY] (the ball centre). Apply it to the hair ball, the
+ * eyes, the strands and the arms alike, but never to the hole, which can't move. [face]'s `bodySquash`/`bodyScale`
+ * are informational copies of the mood springs; don't apply them a second time. Strands and arms stay in un-posed
+ * body space.
  *
  * **Moods:** [setMood] sets the brain's base mood. Touch and shakes layer short-lived moods on top (a boop is
  * HAPPY, a slow stroke PETTED, rapid pokes ANNOYED, a shake SURPRISED); [mood] is what's showing now.
@@ -45,11 +53,17 @@ class Creature(
     /** What to draw this frame: mood springs with blink and saccade overrides already applied. */
     val face: MoodVector = MoodVector.neutral()
 
-    /** Whole-body transform on top of the genome shape. */
-    val body = BodyPose()
+    /** Where the ball, eyes and shoulders sit for this genome. */
+    val anatomy = Anatomy(genome)
 
-    /** Fur guide strands in body space. Draw segment (s, i-1)→(s, i), lerping prev→current by [alpha]. */
-    val strands = StrandField(strandCount, particlesPerStrand)
+    /** Whole-body transform on top of the genome shape. */
+    val body = BodyPose(anatomy.ballCX, anatomy.ballCY)
+
+    /** Hair guide strands in body space. Draw segment (s, i-1)→(s, i), lerping prev→current by [alpha]. */
+    val strands = StrandField(strandCount, particlesPerStrand).also { HairGroom.layout(it, genome, anatomy) }
+
+    /** The tiny arms in body space: shoulder → elbow → hand, lerp prev→current by [alpha]. */
+    val arms = Arms(anatomy)
 
     /** The mood showing now: a touch/shake reaction if one is running, otherwise [baseMood]. */
     var mood: Mood = Mood.CONTENT
@@ -81,7 +95,7 @@ class Creature(
     private val springs = CriticalSprings(MoodVector.SIZE)
     private val blinker = Blinker(rng, genome.temperament.blinkMeanSec)
     private val saccades = Saccades(rng, genome.temperament.saccadeRate)
-    private val solver = DftlSolver(strands, genome.bodyAspect, genome.furLength)
+    private val solver = DftlSolver(strands)
     private val jiggle = BodyJiggle(genome.temperament.stiffness, genome.temperament.damping)
     private val machine = FrameStateMachine()
     private val doze = CriticalSpring(omega = 2.5f)
@@ -160,6 +174,8 @@ class Creature(
             if (simRuns) {
                 configureSolver()
                 solver.step(FIXED_STEP)
+                configureArms()
+                arms.step(FIXED_STEP)
             }
             accumulator -= FIXED_STEP
             steps++
@@ -169,11 +185,14 @@ class Creature(
 
         compose()
 
-        val settled = solver.isAtRest() && jiggle.isAtRest() && springs.isSettled(target.values)
+        val settled = solver.isAtRest() && arms.isAtRest() && jiggle.isAtRest() && springs.isSettled(target.values)
         isAtRest = settled && (!drowsy || (!blinker.isBlinking && !saccades.isMoving && doze.position > 0.95f))
         val before = machine.state
         frameState = machine.update(dt, isAtRest)
-        if (before.simRuns && !frameState.simRuns) solver.syncPrev()
+        if (before.simRuns && !frameState.simRuns) {
+            solver.syncPrev()
+            arms.syncPrev()
+        }
         if (frameState == FrameState.SLEEP) alpha = 1f
     }
 
@@ -273,6 +292,7 @@ class Creature(
             accumulator = 0f
             alpha = 1f
             solver.syncPrev()
+            arms.syncPrev()
         }
         frameState = machine.state
     }
@@ -340,6 +360,26 @@ class Creature(
         solver.fingerVy = fingerVy
     }
 
+    private fun configureArms() {
+        arms.gravityX = gravityX
+        arms.gravityY = gravityY
+        arms.inertialX = -linAccelX - jiggle.accelX * ARM_BODY_GAIN
+        arms.inertialY = -linAccelY - jiggle.accelY * ARM_BODY_GAIN
+        arms.gazeX = face.gazeX
+        arms.gazeY = face.gazeY
+        arms.fingerX = fingerX
+        arms.fingerY = fingerY
+        val reachFinger = fingerDown && transient != Mood.PETTED && transient != Mood.ANNOYED && fingerNearArm()
+        arms.setPose(if (reachFinger) ArmPose.REACH_FINGER else Arms.poseFor(mood))
+    }
+
+    /** The finger is close enough to a shoulder that a hand could almost touch it. */
+    private fun fingerNearArm(): Boolean {
+        val r = (anatomy.upperArm + anatomy.foreArm) * 1.8f
+        return hypot(fingerX - anatomy.shoulderX, fingerY - anatomy.shoulderY) < r ||
+            hypot(fingerX + anatomy.shoulderX, fingerY - anatomy.shoulderY) < r
+    }
+
     private fun compose() {
         springs.position.copyInto(face.values)
         val d = doze.position.coerceIn(0f, 1f)
@@ -353,8 +393,8 @@ class Creature(
         val sy = face.bodySquash * (1f + jiggle.squash) * (1f + BREATH_AMPLITUDE * body.breath)
         body.scaleY = face.bodyScale * sy
         body.scaleX = face.bodyScale / sqrt(sy)
-        body.offsetX = jiggle.offsetX
-        body.offsetY = jiggle.offsetY
+        body.offsetX = jiggle.offsetX * JIGGLE_SCALE
+        body.offsetY = jiggle.offsetY * JIGGLE_SCALE
         body.tilt = face.tilt + TILT_FROM_SWAY * jiggle.offsetX
     }
 
@@ -367,8 +407,9 @@ class Creature(
     }
 
     companion object {
-        const val DEFAULT_STRANDS = 96
-        const val DEFAULT_PARTICLES = 4
+        /** A few hundred visible strands on four rings; DFTL cost is ~1 µs per strand per step. */
+        const val DEFAULT_STRANDS = 240
+        const val DEFAULT_PARTICLES = 5
 
         /** Physics step, seconds. */
         const val FIXED_STEP = 1f / 60f
@@ -377,10 +418,13 @@ class Creature(
         private const val RNG_SALT = 0x5EED_F00D_CAFEL
 
         private const val STANDARD_GRAVITY = 9.81f
-        /** Fur response, body units/s² per m/s². Tune in the creature lab. */
-        private const val FUR_GRAVITY_GAIN = 0.25f
-        private const val FUR_ACCEL_GAIN = 0.3f
-        private const val FUR_BODY_GAIN = 0.35f
+        /** Hair response, body units/s² per m/s² (body units are hole radii). Tune in the tuner. */
+        private const val FUR_GRAVITY_GAIN = 2.2f
+        private const val FUR_ACCEL_GAIN = 0.9f
+        private const val FUR_BODY_GAIN = 1.2f
+        private const val ARM_BODY_GAIN = 1.5f
+        /** The jiggle spring's offsets, scaled to hole radii: the ball wobbles around the fixed hole. */
+        private const val JIGGLE_SCALE = 1.5f
         private const val AGITATION_DECAY_SEC = 1.5f
         private const val BREATH_AMPLITUDE = 0.02f
         private const val TILT_FROM_SWAY = -0.4f
@@ -396,16 +440,20 @@ class Creature(
         private const val SURPRISED_SEC = 1.5f
         private const val BOOP_SEC = 1.5f
         private const val TAP_MAX_SEC = 0.3
-        private const val TAP_MAX_DISTANCE = 0.15f
-        private const val PET_DISTANCE = 0.6f
+        // Touch distances and speeds in hole radii (a fingertip is about three across).
+        private const val TAP_MAX_DISTANCE = 0.45f
+        private const val PET_DISTANCE = 1.8f
         private const val PET_MIN_SEC = 0.35
-        private const val PET_MAX_SPEED = 4f
+        private const val PET_MAX_SPEED = 12f
         private const val PETTED_LINGER_SEC = 1.2f
     }
 }
 
-/** Whole-body transform. Area-preserving squash: scaleX ≈ 1/√scaleY. */
-class BodyPose {
+/**
+ * Whole-body transform about the pivot (the hair ball's centre): posed = pivot + offset + rotate(tilt)·scale·(p − pivot).
+ * Area-preserving squash: scaleX ≈ 1/√scaleY.
+ */
+class BodyPose(val pivotX: Float = 0f, val pivotY: Float = 0f) {
     var offsetX = 0f
     var offsetY = 0f
     var scaleX = 1f

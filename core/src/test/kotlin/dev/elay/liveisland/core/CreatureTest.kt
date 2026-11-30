@@ -22,6 +22,9 @@ class CreatureTest {
             assertTrue(strands.x[k].isFinite() && strands.y[k].isFinite())
             assertTrue(strands.prevX[k].isFinite() && strands.prevY[k].isFinite())
         }
+        for (i in 0..1) {
+            assertTrue(listOf(arms.handX[i], arms.handY[i], arms.elbowX[i], arms.elbowY[i], arms.prevHandX[i]).all { it.isFinite() })
+        }
         assertTrue(alpha in 0f..1f && alpha.isFinite())
     }
 
@@ -54,14 +57,14 @@ class CreatureTest {
                     1 -> c.setLinearAcceleration(0f, 0f)
                     2 -> c.setGravity(rng.range(-9.8f, 9.8f), rng.range(-9.8f, 9.8f))
                     3 -> if (!down) {
-                        c.onTouch(TouchInput(TouchInput.Action.DOWN, rng.range(-1f, 1f), rng.range(-1f, 1f)))
+                        c.onTouch(TouchInput(TouchInput.Action.DOWN, rng.range(-3f, 3f), rng.range(-3f, 3f)))
                         down = true
                     }
                     4, 5, 6 -> if (down) {
                         c.onTouch(
                             TouchInput(
-                                TouchInput.Action.MOVE, rng.range(-1.3f, 1.3f), rng.range(-1.3f, 1.3f),
-                                rng.range(-5f, 5f), rng.range(-5f, 5f),
+                                TouchInput.Action.MOVE, rng.range(-4f, 4f), rng.range(-4f, 4f),
+                                rng.range(-15f, 15f), rng.range(-15f, 15f),
                             ),
                         )
                     }
@@ -88,24 +91,77 @@ class CreatureTest {
     }
 
     @Test
-    fun strandRootsStayOnTheRimAndSegmentsKeepTheirLength() {
+    fun strandRootsStayPutOutsideTheHoleAndSegmentsKeepTheirLength() {
         val g = Genome.from(4L)
         val c = Creature(g)
+        val f = c.strands
+        val rootX = FloatArray(f.strandCount) { f.x[f.index(it, 0)] }
+        val rootY = FloatArray(f.strandCount) { f.y[f.index(it, 0)] }
         c.setLinearAcceleration(25f, -10f)
         c.run(0.5f)
         c.setLinearAcceleration(0f, 0f)
         c.run(2f)
-        val f = c.strands
         for (s in 0 until f.strandCount) {
             val r = f.index(s, 0)
-            assertEquals(1f, f.x[r] * f.x[r] + (f.y[r] * g.bodyAspect) * (f.y[r] * g.bodyAspect), 1e-4f)
+            assertEquals(rootX[s], f.x[r])
+            assertEquals(rootY[s], f.y[r])
+            assertTrue(hypot(f.x[r], f.y[r]) > 1.1f, "root outside the hole")
+            assertTrue(c.anatomy.insideBall(f.x[r], f.y[r]), "root inside the hair ball")
             for (i in 1 until f.perStrand) {
                 val a = f.index(s, i - 1)
                 val b = f.index(s, i)
-                assertEquals(f.segmentLength, hypot(f.x[b] - f.x[a], f.y[b] - f.y[a]), 1e-5f)
+                assertEquals(f.segmentLength[s], hypot(f.x[b] - f.x[a], f.y[b] - f.y[a]), 1e-4f)
+                assertTrue(hypot(f.x[b], f.y[b]) >= 1f, "no hair in the hole")
             }
         }
-        assertEquals(g.furLength, f.segmentLength * (f.perStrand - 1), 1e-6f)
+    }
+
+    @Test
+    fun armsTakeTheirMoodPosesAndSettle() {
+        val c = Creature(Genome.DEFAULT)
+        c.run(1f)
+        val restY = c.arms.handY[1]
+        c.setMood(Mood.SURPRISED)
+        c.run(0.4f)
+        assertEquals(dev.elay.liveisland.core.body.ArmPose.FLAIL, c.arms.pose)
+        assertTrue(c.arms.handY[1] < restY - 0.3f, "hands go up when surprised")
+        c.setMood(Mood.WORRIED)
+        c.run(1.5f)
+        val a = c.anatomy
+        assertTrue(hypot(c.arms.handX[1] - a.eyeX, c.arms.handY[1] - a.eyeY) < a.eyeRadius, "worried hands cover the eyes")
+        // A finger near the right side gets reached for.
+        val fx = a.shoulderX + 1.1f
+        val fy = a.shoulderY - 0.3f
+        c.onTouch(TouchInput(TouchInput.Action.DOWN, fx, fy))
+        c.run(0.6f)
+        assertEquals(dev.elay.liveisland.core.body.ArmPose.REACH_FINGER, c.arms.pose)
+        assertTrue(hypot(c.arms.handX[1] - fx, c.arms.handY[1] - fy) < 0.2f, "the hand reaches the finger")
+        c.onTouch(TouchInput(TouchInput.Action.UP, fx, fy))
+        // A wave plays once, then the creature settles back to IDLE.
+        c.setMood(Mood.HAPPY)
+        var t = 0f
+        while (c.frameState != FrameState.IDLE && t < 10f) {
+            c.step(frame)
+            t += frame
+        }
+        assertEquals(FrameState.IDLE, c.frameState, "settled after the wave ($t s)")
+    }
+
+    @Test
+    fun elbowsKeepBothBonesTheirLength() {
+        for (seed in listOf(1L, 2L, 3L)) {
+            val c = Creature(Genome.from(seed))
+            val a = c.anatomy
+            for (m in Mood.entries) {
+                c.setMood(m)
+                c.run(0.5f)
+                for (i in 0..1) {
+                    val arms = c.arms
+                    assertEquals(a.upperArm, hypot(arms.elbowX[i] - arms.shoulderX[i], arms.elbowY[i] - arms.shoulderY[i]), 1e-3f)
+                    assertEquals(a.foreArm, hypot(arms.handX[i] - arms.elbowX[i], arms.handY[i] - arms.elbowY[i]), 1e-3f)
+                }
+            }
+        }
     }
 
     @Test
@@ -169,7 +225,7 @@ class CreatureTest {
 
         // Rapid pokes: annoyed, then forgiven.
         repeat(3) {
-            c.tap(0.2f, 0.1f)
+            c.tap(0.6f, 0.3f)
             c.run(0.15f)
         }
         assertEquals(Mood.ANNOYED, c.mood)
@@ -177,18 +233,18 @@ class CreatureTest {
         assertEquals(Mood.CONTENT, c.mood)
 
         // Slow stroke: petted while touching, lingers briefly after.
-        c.onTouch(TouchInput(TouchInput.Action.DOWN, -0.6f, -0.5f))
+        c.onTouch(TouchInput(TouchInput.Action.DOWN, -1.8f, -1.6f))
         assertEquals(FrameState.TOUCH, c.frameState)
-        var x = -0.6f
+        var x = -1.8f
         repeat(60) {
-            x += 0.02f
-            c.onTouch(TouchInput(TouchInput.Action.MOVE, x, -0.5f, vx = 1.2f))
+            x += 0.06f
+            c.onTouch(TouchInput(TouchInput.Action.MOVE, x, -1.6f, vx = 3.6f))
             c.step(frame)
         }
         assertEquals(Mood.PETTED, c.mood)
         c.run(3f)
         assertEquals(Mood.PETTED, c.mood, "still touching")
-        c.onTouch(TouchInput(TouchInput.Action.UP, x, -0.5f))
+        c.onTouch(TouchInput(TouchInput.Action.UP, x, -1.6f))
         assertEquals(FrameState.ACTIVE, c.frameState)
         c.run(2f)
         assertEquals(Mood.CONTENT, c.mood)
@@ -198,16 +254,16 @@ class CreatureTest {
     fun strokingCombsTheFur() {
         val c = Creature(Genome.DEFAULT)
         val restX = c.strands.x.copyOf()
-        c.onTouch(TouchInput(TouchInput.Action.DOWN, 0.9f, -0.4f))
-        var y = -0.4f
+        c.onTouch(TouchInput(TouchInput.Action.DOWN, 2.4f, -1.2f))
+        var y = -1.2f
         repeat(30) {
-            y += 0.03f
-            c.onTouch(TouchInput(TouchInput.Action.MOVE, 0.95f, y, vy = 1.8f))
+            y += 0.09f
+            c.onTouch(TouchInput(TouchInput.Action.MOVE, 2.5f, y, vy = 5.4f))
             c.step(frame)
         }
         var moved = 0f
         for (k in restX.indices) moved = maxOf(moved, abs(c.strands.x[k] - restX[k]))
-        assertTrue(moved > 0.005f, "fur moved $moved")
+        assertTrue(moved > 0.02f, "hair moved $moved")
     }
 
     @Test

@@ -21,4 +21,15 @@ class StrandField(val strandCount: Int, val perStrand: Int) {
     val prevY = FloatArray(size)
 
     fun index(strand: Int, particle: Int) = strand * perStrand + particle
+
+    /** Outward rim normal at each strand's root (per strand, unit length). Handy for shading. */
+    val normalX = FloatArray(strandCount)
+    val normalY = FloatArray(strandCount)
+
+    /** Where each particle wants to be (the groom), per particle. Equals the outward normal layout at rest. */
+    val restX = FloatArray(size)
+    val restY = FloatArray(size)
+
+    /** Rest length of every segment, in body units. DFTL keeps each segment exactly this long. */
+    var segmentLength = 0f
 }

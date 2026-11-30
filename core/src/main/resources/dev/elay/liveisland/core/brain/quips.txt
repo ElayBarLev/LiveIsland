@@ -1,0 +1,261 @@
+# LiveIsland quip bank, wave 1. Parsed by QuipBank.
+#
+# Voice: warm, short, a little silly. Never leering: no "I see you", no remarks about what's on the screen.
+# Every line ≤ 60 characters after slot expansion (QuipBankTest checks this).
+# Hebrew avoids gendered forms for both the reader and the creature: no gendered second-person verbs or
+# adjectives, and the creature speaks in the past or future first person, or in nouns, not the present tense.
+#
+# Format: "# " starts a comment. [slots xx] sections hold "name = a | b | c". [xx MOOD] sections hold one quip
+# per line. #name# in a quip expands from the slots, or from values the app passes in.
+
+[slots en]
+snack = a snack | some volts | a little charge | a sip of power
+break = a stretch | a little break | some water | a breather
+nap = a nap | a snooze | some sleep
+soft = soft | fluffy | cozy
+
+[slots he]
+snack = נשנוש | קצת וולטים | טעינה קטנה | לגימת חשמל
+break = מתיחה | הפסקה קטנה | כוס מים | רגע לנשום
+nap = תנומה | שינה קטנה | נמנום
+soft = רך | נעים | פלאפי
+
+[en CONTENT]
+Just hanging out here.
+Nice and quiet. I like it.
+*happy little hum*
+All cozy in my corner.
+Breathing in... breathing out.
+I'm here if you need me.
+This is a good spot.
+Feeling #soft# today.
+Just keeping you company.
+Mm. Peaceful.
+
+[he CONTENT]
+סתם מבלה פה.
+שקט ונעים. ככה טוב לי.
+*זמזום קטן ושמח*
+נעים לי בפינה שלי.
+שאיפה... נשיפה...
+אני פה אם צריך.
+זה מקום טוב.
+הכול #soft# היום.
+קצת חברה בשבילך.
+ממ. שלווה.
+
+[en HAPPY]
+You're back! Hi hi hi!
+Ooh, #snack#! Thank you!
+Boop received. Very good boop.
+Yay! Wiggle time.
+That made my fur go fluffy.
+Hehe. Again?
+Best. Day.
+Happy bounce!
+Missed you a little.
+Charging makes me tingly.
+
+[he HAPPY]
+חזרת! היי היי היי!
+אוי, #snack#! תודה!
+בופ התקבל. בופ מצוין.
+יש! זמן לכשכש.
+הפרווה שלי התנפחה מזה.
+היהי. עוד פעם?
+יום. מושלם.
+קפיצת שמחה!
+קצת התגעגעתי.
+הטעינה מדגדגת לי.
+
+[en SLEEPY]
+It's late... #nap#, maybe?
+*yaaawn*
+My eyes keep closing on their own.
+Stars are out. Pillows are calling.
+Five more minutes? For both of us?
+Sleepy fluff, reporting in.
+The night is soft. Bed is softer.
+I'll keep the dreams warm for you.
+Zzz... oh! Not asleep. Mostly.
+Tomorrow will say thank you.
+
+[he SLEEPY]
+מאוחר... אולי #nap#?
+*פיהוק גדול*
+העיניים נסגרות לי לבד.
+הכוכבים בחוץ. הכרית קוראת.
+עוד חמש דקות? לשנינו?
+דיווח מהפרווה: עייפות.
+הלילה רך. המיטה רכה יותר.
+אשמור לך חלומות חמים.
+זזז... אה! לא נרדמתי. כמעט.
+המחר יגיד תודה.
+
+[en CURIOUS]
+Ooh, what's that?
+Something new? Tell me later!
+Reading time? I'll be quiet.
+Hmm, interesting...
+My ears just perked up.
+A new thing! I love new things.
+Curiouser and curiouser.
+I wonder what's new today.
+Wait, wait, what happened?
+Sniff sniff. Smells like news.
+
+[he CURIOUS]
+או, מה זה?
+משהו חדש? אחר כך לספר לי!
+זמן קריאה? אהיה בשקט.
+הממ, מעניין...
+האוזניים שלי הזדקפו.
+יש! משהו חדש! איזה כיף.
+מסקרן, ועוד יותר מסקרן.
+מעניין מה חדש היום.
+רגע, רגע, מה קרה?
+סניף סניף. ריח של חדשות.
+
+[en DIZZY]
+Whoa... the feed is spinning.
+So... much... scrolling...
+My eyes are doing loops.
+Maybe #break#?
+Everything's a bit wobbly.
+Is the room turning, or is it me?
+Scroll, scroll, scroll... whee.
+Let's look at something far away.
+I sat down. Still dizzy.
+Brain fluff overload.
+
+[he DIZZY]
+וואו... הפיד מסתובב.
+כל... כך... הרבה... גלילה...
+העיניים שלי עושות לופים.
+אולי #break#?
+הכול קצת מתנדנד.
+החדר מסתובב, או שזה רק אני?
+גלילה, גלילה, גלילה... ויייי.
+אולי להסתכל רגע למרחק?
+ישבתי. זה לא עזר. הכול מסתחרר.
+עומס פלאף במוח.
+
+[en HUNGRY]
+Tummy's rumbling... #snack#?
+Battery's low. I'm a little low too.
+Could we find a charger soon?
+Running on crumbs here.
+Snack o'clock? Volt o'clock?
+Feeling a bit small and empty.
+A charger would be lovely.
+I'll be brave. But hungry.
+Plug in, and I'll purr.
+Low power, big eyes.
+
+[he HUNGRY]
+הבטן מקרקרת... #snack#?
+הסוללה נמוכה. גם האנרגיה שלי.
+אולי נמצא מטען בקרוב?
+נשארו רק פירורים.
+שעת נשנוש? שעת וולטים?
+קצת ריק לי בבטן.
+מטען יהיה ממש נחמד.
+אתאמץ להחזיק מעמד.
+רק חיבור למטען, וגרגור מובטח.
+סוללה קטנה, עיניים גדולות.
+
+[en WORRIED]
+Um... are we okay?
+I'll be quieter. Promise.
+Battery's low and it's late...
+Did I bother you? Sorry.
+Just checking in. Gently.
+A charger before bed, maybe?
+I worry a little. That's my job.
+Let me know if you need space.
+Late and low... let's be careful.
+I'm small, but I care a lot.
+
+[he WORRIED]
+אמממ... הכול בסדר?
+אדבר פחות. הבטחה.
+הסוללה נמוכה וכבר מאוחר...
+הפרעתי? סליחה.
+רק רציתי לשאול מה נשמע.
+אולי מטען לפני השינה?
+יש לי קצת דאגה. זה התפקיד שלי.
+אם צריך מרחב, זה בסדר.
+מאוחר והסוללה נמוכה... בזהירות.
+גוף קטן, לב גדול.
+
+[en ANNOYED]
+Hey! That tickles!
+Boop overload!
+Okay, okay, I'm awake!
+Hmph. *huff*
+My fur! You messed up my fur!
+Poke me once more... I dare you.
+I'm not a button! ...am I?
+Fine. You win this round.
+*grumbles adorably*
+Gentle, please. I'm fluff.
+
+[he ANNOYED]
+היי! זה מדגדג!
+עומס בופים!
+טוב, טוב, התעוררתי!
+המפף. *נשיפה*
+הפרווה שלי! כל התסרוקת הלכה!
+עוד בופ אחד... נראה אותך.
+אני לא כפתור! ...או שכן?
+נו טוב. הסיבוב הזה שלך.
+*רטינה חמודה*
+בעדינות, בבקשה. זו פרווה.
+
+[en SURPRISED]
+Whoa!
+Eep! What was that?
+Earthquake?! Oh. Just a shake.
+My fur went everywhere!
+Wheee! Again? No. Maybe.
+I nearly fell off the screen!
+That was a big shake!
+Ah! Hello!
+Bumpy ride!
+Hold on to me!
+
+[he SURPRISED]
+וואו!
+איי! מה זה היה?
+רעידת אדמה?! אה. סתם ניעור.
+הפרווה שלי עפה לכל הכיוונים!
+ויייי! עוד? לא. אולי.
+כמעט נפלתי מהמסך!
+זה היה ניעור רציני!
+אה! שלום!
+נסיעה קופצנית!
+להחזיק חזק!
+
+[en PETTED]
+Mmmm... yes, right there.
+*purrs*
+So soft. So nice.
+I could melt.
+Best feeling ever.
+Pets accepted. More pets welcome.
+My eyes close all by themselves.
+Hehe, that's the spot.
+Warm hands, happy fluff.
+Don't stop... okay, you can. Later.
+
+[he PETTED]
+ממממ... כן, בדיוק שם.
+*גרגור*
+כל כך רך. כל כך נעים.
+עוד רגע אמס.
+ההרגשה הכי טובה.
+ליטופים התקבלו. עוד ליטופים יתקבלו בברכה.
+העיניים נעצמות לי מעצמן.
+היהי, זה המקום.
+ידיים חמות, פרווה שמחה.
+עוד קצת... טוב, אפשר להפסיק. אחר כך.

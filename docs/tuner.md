@@ -15,18 +15,34 @@ name for Skia's SkSL, so the shader source compiles unchanged on both.
 ```bash
 ./gradlew :tuner:run                                   # window
 ./gradlew :tuner:run --args="--seed 42"                # window, starting at seed 42
+./gradlew :tuner:run --args="--seed 7 --context dark"    # window, starting in phone-context mode
 ./gradlew :tuner:run --args="--snapshot out.png --seed 7 --time 2.5"
+./gradlew :tuner:run --args="--montage out.png"        # 16 seeds in phone context, 1:1 phone pixels
 ./gradlew :tuner:run --args="--help"
 ```
 
 Skiko (Apache-2.0) comes from Maven Central with its Linux x64 natives. It draws through OpenGL in a Swing `JFrame`,
 which runs under XWayland on KDE Wayland.
 
+## The creature in one paragraph
+
+No body: the camera hole is the body. Body space is centred on the hole with the **hole radius as the unit**, so the
+creature scales with the calibrated cutout. `core/.../body/Anatomy` turns the `Genome` into positions: a hair ball
+(an ellipse containing the hole, hanging a little below it), two eyes in the hair below the hole, two shoulders inside
+the hair at the lower sides. The shader draws the hair mass, the hair-lock silhouette and the black hole disc;
+`CreaturePainter` adds the arms, the visible DFTL strands (four rings of roots, `HairGroom`) and the eyes. The arms
+(`body/Arms`) are hands on springs toward a per-mood pose with two-bone IK for the elbows.
+
 ## Window
 
-Left: the magnified creature. Right column (with **Real size** on): 110 dp and 64 dp frames at physical size on your
-monitor, then a 64 dp frame at 1:1 phone pixels. Set **Monitor DPI** to your screen's real DPI for the physical
-frames, and **Phone density** to `adb shell wm density` / 160 for the 1:1 frame.
+Left: the magnified creature. Right column (with **Real size** on): the creature around a 9 dp and a 7 dp hole at
+physical size on your monitor, then around a 9 dp hole at 1:1 phone pixels. Set **Monitor DPI** to your screen's real
+DPI for the physical frames, and **Phone density** to `adb shell wm density` / 160 for the 1:1 frame.
+
+**Phone context** (View section) swaps the view for the top of a phone screen: a wallpaper (**Light**, **Dark**,
+**Busy**), a status bar with the current time, signal, Wi-Fi and battery, and the punch-hole (**Hole r dp**, 9 by
+default) with the creature around it. The top strip is at physical size on your monitor; the one below is the same
+strip magnified, and the mouse is the finger there. The gallery renders phone-context cells while it's on.
 
 Side panel:
 
@@ -34,23 +50,25 @@ Side panel:
 - **Seed**: type and Enter, ◀ ▶, Random. **Copy genome** puts a Kotlin `Genome(...)` literal of the current
   (overridden) genome on the clipboard and prints it to the console. **Keep overrides across seeds** carries your
   overrides to the next seed.
-- **Genome**: a slider for every `Genome` field, plus palette, appendage and feet pickers. Each row shows the seeded
+- **Genome**: a slider for every `Genome` field, plus palette and highlight-style pickers. Each row shows the seeded
   value and has ↺ (reset to seed). The value turns blue when overridden and orange when it's outside the range seeds
   can produce (`GenomeRanges`; sliders go half a range past each end). Any change rebuilds the `Creature`, which
   keeps the mood, gravity and hidden state.
-- **Mood** buttons (`setMood`), **Strands** (0 = shader-only fur, 48, 96, 200, 500), **Background** (black, grey,
-  white as in the Creature Lab, plus a gradient wallpaper), **Hidden**.
+- **Mood** buttons (`setMood`); each mood also has an arm pose. **Strands** (0 = shader-only hair, 120, 240 (default),
+  480, 960), **Background** (black, grey, white as in the Creature Lab, plus a gradient wallpaper), **Hidden**, and the
+  phone-context controls.
 - **Time**: speed 0–2×, **Pause** (Space), **Step** (`.`) by one 60 Hz frame. **Phone frame pacing** (on by default)
   steps the creature at its frame state's target rate, as `CreatureView` does. IDLE runs at 30 fps and SLEEP stops
   stepping, so the readout's "sim fps" shows what the phone would draw.
-- **State**: frame state, target and measured fps, mood, rest, eyes, body pose and genome, updated 4×/s.
+- **State**: frame state, target and measured fps, mood, rest, eyes, body pose, arm pose, genome, and the smoothed CPU
+  time of `creature.step` and of the painter's calls (not GPU time), updated 4×/s.
 
 Input, in the creature view:
 
 | Input | Becomes |
 |---|---|
-| Click | `TouchInput` DOWN/UP: a boop (HAPPY). Three quick clicks: ANNOYED |
-| Drag | MOVE with velocity in body units/s: a slow drag strokes (PETTED), a fast one combs the fur |
+| Click | `TouchInput` DOWN/UP: a boop (HAPPY). Three quick clicks: ANNOYED. Holding near a side: that hand reaches for it |
+| Drag | MOVE with velocity in hole radii/s: a slow drag strokes (PETTED), a fast one combs the hair |
 | `S` | Shake: a 0.12 s `setLinearAcceleration(±30, −12)` pulse in sim time (SURPRISED) |
 | ← / → | Tilt gravity ±15° (`setGravity`). ↑ upright, ↓ upside down |
 
@@ -78,9 +96,21 @@ in scripts.
 | `--time T` | 2.5 | seconds simulated first, in 60 Hz frames (shader noise clock = T) |
 | `--size 800` or `1080x940` | 800 | pixels; the creature is fitted like in `CreatureView` |
 | `--mood happy` | content | any `Mood` |
-| `--strands N` | 96 | 0 = shader-only fur |
+| `--strands N` | 240 | 0 = shader-only hair |
 | `--bg black` | black | black, grey, white, wallpaper |
+| `--gravity 30` | 0 | tilt gravity by this many degrees |
+| `--context dark` | off | phone context instead (light, dark, busy) at 1:1 phone pixels, full screen width |
+| `--density 3` | 3 | phone px per dp, with `--context` |
+| `--height 120` | 120 | strip height in dp, with `--context` |
 | `--shader file.agsl` | bundled | |
+
+Contact sheets, also headless:
+
+| Command | Renders |
+|---|---|
+| `--montage out.png [--from 1] [--count 16] [--cols 4] [--density 3]` | seeds in phone context at 1:1 phone pixels, cycling dark, light and busy wallpapers |
+| `--moods out.png [--seed 7] [--context]` | every mood of one seed, caught mid-gesture (eyes and arms); magnified on `--bg grey`, or at 1:1 phone pixels |
+| `--closeup out.png [--seed 7] [--size 1000] [--bg grey] [--mood happy]` | one creature magnified |
 
 Relative paths resolve against the repo root (`:tuner:run` runs there), so use a path outside the repo or delete
 the file afterwards.
@@ -90,6 +120,7 @@ the file afterwards.
 
 ## Adding drawing
 
-Put new drawing in `CreaturePainter` against `Gfx`. If it needs a new primitive, add the smallest call to `Gfx` and
+Put new drawing in `CreaturePainter` against `Gfx`. `layout` fits the creature into a rect (the same frame,
+`FRAME_W` × `FRAME_H` hole radii, for every seed); `layoutHole` puts the hole at a known pixel position and radius. If it needs a new primitive, add the smallest call to `Gfx` and
 implement it in both `AndroidGfx` and `SkiaGfx` with the same `android.graphics.Canvas` semantics. The painter must
 not allocate per frame, because it runs on the phone's UI thread every frame.

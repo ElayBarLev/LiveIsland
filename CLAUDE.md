@@ -10,29 +10,32 @@ Deep research lives in `docs/research/` — check it before re-researching a pla
 ## Environment
 
 - Dev machine: **CachyOS** (Arch). The default shell is **fish**, so scripts must start with `#!/usr/bin/env bash`, and env vars use `set -Ux`.
-- SDK at `~/Android/Sdk` (`ANDROID_HOME`). JDK 21.
+- SDK at `~/Android/Sdk` (`ANDROID_HOME`), JDK 21 (`jdk21-openjdk`). `scripts/setup-sdk.sh` sets both up. Recent cmdline-tools
+  replace `sdkmanager` with the `android` CLI, which collects metrics unless `--no-metrics` follows the subcommand.
 - Test phone: **OnePlus 15R, ColorOS 17 / Android 17** (Snapdragon 8 Gen 5 SM8845), via `adb` (USB or wireless debugging).
 - **No GitHub Actions.** Everything builds and tests locally. Don't add CI workflows.
 
 ## Build & run
 
 ```bash
-./gradlew assembleDebug            # debug APK
-./gradlew installDebug             # install to the connected phone
-adb logcat -s NotificationService  # promotion / rate-limit ("Shedding") messages
-./gradlew assembleRelease          # signed release (see Signing)
+./gradlew assembleDebug :core:test # debug APK + pure-JVM unit tests
+scripts/phone.sh run               # install + launch the debug app (id dev.elay.liveisland.debug)
+scripts/phone.sh grant             # appops grants for overlay / usage access while developing
+scripts/phone.sh log               # NotificationService (promotion, "Shedding") + our logs
+./gradlew assembleRelease          # signed with the local release key (see Signing)
 ```
 
-If `installDebug` fails with a version downgrade, the phone has the Obtainium build (versionCode 3) and local builds are
-versionCode 1 (see review #3). Uninstall once, or fix versioning.
+The build fails if the merged manifest gains `INTERNET` (`check<Variant>NoInternet`). The phone may still have the
+Obtainium build, which is signed with the burned key, so remove it once: `scripts/phone.sh uninstall-old`.
 
 ## Stack
 
-- Gradle 9.8.2 wrapper, AGP 9.5.0 (`android.newDsl=false`, `android.builtInKotlin=false`), compileSdk/targetSdk 37, minSdk 26 today (decided: 33 in wave 1).
-- **Java** today (`app/src/main/java/dev/elay/liveisland/`), plain `android.app.Activity`, views built in code, no AppCompat.
-  **Decided: Kotlin for all new code**, and the Java tester gets ported in wave 1.
-- Only dependency: `androidx.core:core:1.19.1` (NotificationCompat, ProgressStyle, MetricStyle).
-- `Island.java` posts the Live Updates. `MainActivity.java` is the tester UI.
+- Gradle 9.8.2 wrapper, AGP 9.5.0 (new DSL, built-in Kotlin), Kotlin 2.2.10 (matches AGP's KGP), version catalog in
+  `gradle/libs.versions.toml`. compileSdk/targetSdk 37, **minSdk 33**, Java 17 bytecode.
+- **Kotlin only.** Plain `android.app.Activity`, views built in code (`app/.../Ui.kt` helpers), no AppCompat.
+- Modules: `:core` (pure Kotlin/JVM, no `android.*`), `:render`, `:platform`, `:oem`, `:app`. See `docs/plan-wave-1.md`.
+- Only Android dependency: `androidx.core:core:1.19.1` (NotificationCompat, ProgressStyle, MetricStyle), in `:platform`.
+- `platform/.../live/LiveUpdates.kt` posts the Live Updates. `app/.../LiveUpdateTesterActivity.kt` is the tester UI.
 
 ## Rules
 
@@ -56,9 +59,10 @@ versionCode 1 (see review #3). Uninstall once, or fix versioning.
 
 ## Signing
 
-`signing/liveisland.jks` (password `liveisland`) is committed and treated as burned. It was only for CI and Obtainium.
-Plan: a git-ignored local keystore with credentials in `~/.gradle/gradle.properties`. `KEYSTORE_FILE`, `KEYSTORE_PASSWORD`,
-`KEY_ALIAS` and `KEY_PASSWORD` env vars already override the committed key. Switching keys needs one uninstall on the phone.
+The release key lives outside the repo at `~/.config/liveisland/release.jks` (made by `scripts/make-release-key.sh`), with its
+credentials in `~/.gradle/gradle.properties` (`liveisland.keystore.*`, `liveisland.key.*`). `KEYSTORE_FILE`, `KEYSTORE_PASSWORD`,
+`KEY_ALIAS` and `KEY_PASSWORD` env vars override them. With no key configured, `assembleRelease` builds unsigned. The old
+committed key (`signing/liveisland.jks`, password `liveisland`) was removed but stays in git history, so treat it as burned.
 
 ## Next steps
 

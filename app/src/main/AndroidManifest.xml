@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- Non-runtime permission that makes notifications eligible to be promoted as Live Updates -->
-    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+    <!-- Notification permissions come from :platform. There is deliberately no INTERNET permission;
+         the build fails if anything adds one (see checkXxxNoInternet in app/build.gradle.kts). -->
 
     <application
+        android:allowBackup="false"
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
@@ -21,5 +21,10 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".LiveUpdateTesterActivity"
+            android:exported="false"
+            android:launchMode="singleTop" />
     </application>
 </manifest>

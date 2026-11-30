@@ -14,4 +14,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "LiveIsland"
-include(":app")
+include(":app", ":core", ":render", ":platform", ":oem")

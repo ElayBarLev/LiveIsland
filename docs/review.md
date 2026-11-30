@@ -1,6 +1,8 @@
 # Code review — LiveIsland v1.0.3
 
 Review of the test app as of commit `714794c` (30 Nov 2026), before the move to local development on the PC.
+
+**Status (wave 1 M0):** #1–#5, #8 and #10 are fixed in the Kotlin port; #2 is gone with minSdk 33. #6, #7, #11 and #12 are still open.
 The app works and builds, so nothing here blocks testing on the phone. Items are ordered by how much they matter.
 
 ## Bugs

@@ -26,6 +26,7 @@ lives in an overlay near the camera hole and reacts on-device to what's on scree
 | minSdk | **33**, AGSL only, no Canvas fallback renderer (30 Nov 2026) |
 | Wave 1 brain | **Rules + hand-written EN/HE quip bank**. No models in the app; llama.cpp is only benchmarked (30 Nov 2026) |
 | Wave 1 overlay host | **App overlay** (`TYPE_APPLICATION_OVERLAY`) first; accessibility host deferred to wave 2 behind the same interface (30 Nov 2026) |
+| Signing | Local release key outside the repo (`~/.config/liveisland/release.jks`); committed key removed and burned (30 Nov 2026) |
 | Plan | [plan-wave-1.md](plan-wave-1.md) |
 
 ## Proposed (from research, not yet confirmed)
@@ -41,7 +42,6 @@ lives in an overlay near the camera hole and reacts on-device to what's on scree
 | LLM runtime | llama.cpp on CPU (official Kotlin example) first; NPU only for a vision encoder later; Gemini Nano only for in-app chat (it's foreground-only) | research/02 |
 | Model shortlist | Qwen3.5-0.8B or Granite 4.0 Nano (Apache-2.0) + LoRA; LFM2.5-230M as the faster option (non-OSI licence) | research/02 |
 | Local tooling | `scripts/setup-emulators.sh`, `test-matrix.sh` (API 31/33/36/37 emulators), `phone.sh`, `release.sh` | chat plan |
-| Signing | Move from the committed key to a git-ignored local keystore (needs one uninstall) | review.md #8 |
 
 ## Key facts that shape the design
 

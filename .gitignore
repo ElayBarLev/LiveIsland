@@ -4,6 +4,5 @@ local.properties
 .idea/
 *.iml
 *.jks
-!signing/liveisland.jks
 *.keystore
 .DS_Store

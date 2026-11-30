@@ -1,0 +1,13 @@
+[versions]
+agp = "9.5.0"
+# Matches the Kotlin Gradle plugin AGP 9.5 depends on, so built-in Kotlin and :core use the same compiler.
+kotlin = "2.2.10"
+androidx-core = "1.19.1"
+
+[libraries]
+androidx-core = { module = "androidx.core:core", version.ref = "androidx-core" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+android-library = { id = "com.android.library", version.ref = "agp" }
+kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }

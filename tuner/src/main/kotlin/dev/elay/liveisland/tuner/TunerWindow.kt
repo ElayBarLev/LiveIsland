@@ -3,8 +3,8 @@ package dev.elay.liveisland.tuner
 import dev.elay.liveisland.core.Creature
 import dev.elay.liveisland.core.TouchInput
 import dev.elay.liveisland.core.mood.Mood
-import dev.elay.liveisland.core.seed.Appendage
 import dev.elay.liveisland.core.seed.Genome
+import dev.elay.liveisland.core.seed.HighlightStyle
 import dev.elay.liveisland.core.seed.Palette
 import dev.elay.liveisland.core.seed.Palettes
 import dev.elay.liveisland.paint.CreaturePainter
@@ -66,7 +66,7 @@ import kotlin.random.Random
  * The tuner window: a magnified creature (mouse = finger) plus real-size previews on a [SkiaLayer], and a Swing side
  * panel for seed, genome overrides, mood, strands, background, time and the shader. Everything runs on the EDT.
  */
-class TunerWindow(initialSeed: Long) {
+class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
 
     // --- shader ----------------------------------------------------------------------------------------------
     private val shaderFile: File? = System.getProperty("liveisland.shader")?.let(::File)?.takeIf { it.isFile }
@@ -81,8 +81,7 @@ class TunerWindow(initialSeed: Long) {
     private var seedGenome = Genome.from(seed)
     private val numberOverrides = HashMap<String, Float>()
     private var paletteOverride: Palette? = null
-    private var appendageOverride: Appendage? = null
-    private var feetOverride: Int? = null
+    private var highlightOverride: HighlightStyle? = null
     private var genome = seedGenome
     private var strands = Creature.DEFAULT_STRANDS
     private var shaderOnly = false
@@ -92,6 +91,13 @@ class TunerWindow(initialSeed: Long) {
     // --- view and time -----------------------------------------------------------------------------------------------
     private var background = Background.BLACK
     private var realSize = true
+    private var phoneContext = false
+    private var wallpaper = Wallpaper.DARK
+    private val context = PhoneContext()
+    /** Where the hole was drawn in the magnified context strip (for the mouse), layer px. */
+    private var ctxHoleX = 0f
+    private var ctxHoleY = 0f
+    private var ctxHoleR = 1f
     private var phoneDensity = 3.0
     private var monitorDpi = 96.0
     private var timeScale = 1f
@@ -111,6 +117,9 @@ class TunerWindow(initialSeed: Long) {
     private var fpsWindowNs = 0L
     private var simFps = 0f
     private var renderFps = 0f
+    /** Smoothed CPU time of `creature.step` and of the painter's calls for the main view (not GPU time). */
+    private var stepMs = 0.0
+    private var drawMs = 0.0
 
     // main view rect in layer pixels, for the mouse
     private var mainX = 0f
@@ -134,11 +143,9 @@ class TunerWindow(initialSeed: Long) {
     private var syncing = false
     private val numberRows = ArrayList<NumberRow>()
     private lateinit var paletteBox: JComboBox<String>
-    private lateinit var appendageBox: JComboBox<Appendage>
-    private lateinit var feetBox: JComboBox<Int>
+    private lateinit var highlightBox: JComboBox<HighlightStyle>
     private lateinit var paletteSeeded: JLabel
-    private lateinit var appendageSeeded: JLabel
-    private lateinit var feetSeeded: JLabel
+    private lateinit var highlightSeeded: JLabel
     private val keepOverrides = JCheckBox("Keep overrides across seeds")
     private val gallery = Gallery()
 
@@ -155,6 +162,10 @@ class TunerWindow(initialSeed: Long) {
         shaderStamp = shaderFile?.let { it.lastModified() xor it.length() } ?: 0L
         painter = CreaturePainter(gfx)
         rebuild()
+        if (startContext != null) {
+            phoneContext = true
+            wallpaper = startContext
+        }
     }
 
     fun show() {
@@ -216,8 +227,7 @@ class TunerWindow(initialSeed: Long) {
         var g = seedGenome
         for (f in GenomeFields.NUMBERS) numberOverrides[f.label]?.let { g = f.set(g, it) }
         paletteOverride?.let { g = g.copy(palette = it) }
-        appendageOverride?.let { g = g.copy(appendage = it) }
-        feetOverride?.let { g = g.copy(feet = it) }
+        highlightOverride?.let { g = g.copy(highlight = it) }
         return g
     }
 
@@ -241,8 +251,7 @@ class TunerWindow(initialSeed: Long) {
         if (!keepOverrides.isSelected) {
             numberOverrides.clear()
             paletteOverride = null
-            appendageOverride = null
-            feetOverride = null
+            highlightOverride = null
         }
         rebuild()
         syncControls()
@@ -287,7 +296,9 @@ class TunerWindow(initialSeed: Long) {
                 shakeLeft -= simDt
                 if (shakeLeft <= 0f) creature.setLinearAcceleration(0f, 0f)
             }
+            val t0 = System.nanoTime()
             creature.step(simDt)
+            stepMs = stepMs * 0.95 + (System.nanoTime() - t0) / 1e6 * 0.05
             painter.timeSec += simDt
             simTime += simDt
             simFrames++
@@ -306,30 +317,42 @@ class TunerWindow(initialSeed: Long) {
         canvas.clear(0xFF1B1D22.toInt())
         val scale = layer.contentScale
         val m = 12f * scale
+        if (phoneContext) {
+            val t1 = System.nanoTime()
+            drawPhoneContext(canvas, width, height, m)
+            drawMs = drawMs * 0.95 + (System.nanoTime() - t1) / 1e6 * 0.05
+            return
+        }
         val frames = realSizeFrames(scale)
         val columnW = if (realSize) frames.maxOf { it.second } + 2 * m else 0f
         mainX = m
         mainY = m
         mainW = max(1, (width - columnW - 2 * m).toInt())
         mainH = max(1, (height - 2 * m).toInt())
+        val t1 = System.nanoTime()
         drawCreatureFrame(canvas, mainX, mainY, mainW, mainH)
+        drawMs = drawMs * 0.95 + (System.nanoTime() - t1) / 1e6 * 0.05
 
         if (realSize) {
             var y = m
             val x = width - columnW + m
             for ((_, size) in frames) {
                 val s = size.toInt().coerceAtLeast(8)
-                drawCreatureFrame(canvas, x, y, s, s)
-                y += s + m
+                val sh = (s * CreaturePainter.FRAME_H / CreaturePainter.FRAME_W).toInt()
+                drawCreatureFrame(canvas, x, y, s, sh)
+                y += sh + m
             }
         }
     }
 
-    /** (label, size in layer px): 110 dp and 64 dp at physical size on this monitor, and 64 dp at 1:1 phone px. */
+    /**
+     * (label, frame width in layer px): the creature around a 9 dp and a 7 dp hole at physical size on this monitor,
+     * and around a 9 dp hole at 1:1 phone px. The painter's frame is FRAME_W hole radii wide.
+     */
     private fun realSizeFrames(contentScale: Float): List<Pair<String, Float>> = listOf(
-        "110 dp, physical" to (110.0 / 160.0 * monitorDpi * contentScale).toFloat(),
-        "64 dp, physical" to (64.0 / 160.0 * monitorDpi * contentScale).toFloat(),
-        "64 dp, phone pixels" to (64.0 * phoneDensity).toFloat(),
+        "9 dp hole, physical" to (CreaturePainter.FRAME_W * 9.0 / 160.0 * monitorDpi * contentScale).toFloat(),
+        "7 dp hole, physical" to (CreaturePainter.FRAME_W * 7.0 / 160.0 * monitorDpi * contentScale).toFloat(),
+        "9 dp hole, phone pixels" to (CreaturePainter.FRAME_W * 9.0 * phoneDensity).toFloat(),
     )
 
     private fun drawCreatureFrame(canvas: Canvas, x: Float, y: Float, w: Int, h: Int) {
@@ -339,6 +362,46 @@ class TunerWindow(initialSeed: Long) {
         background.draw(canvas, 0f, 0f, w.toFloat(), h.toFloat())
         gfx.canvas = canvas
         painter.draw(w, h)
+        canvas.restoreToCount(save)
+        outline.color = 0xFF3A3D45.toInt()
+        canvas.drawRect(x - 0.5f, y - 0.5f, x + w + 0.5f, y + h + 0.5f, outline)
+    }
+
+    /**
+     * Phone context: the top of a phone screen (wallpaper, status bar, punch-hole) with the creature around the hole.
+     * Top: at physical size on this monitor (set Monitor DPI). Below: the same strip magnified to the view's width,
+     * where the mouse is the finger.
+     */
+    private fun drawPhoneContext(canvas: Canvas, width: Int, height: Int, m: Float) {
+        val stripDp = CONTEXT_STRIP_DP
+        val physPerDp = (monitorDpi / 160.0 * layer.contentScale).toFloat()
+        var y = m
+        drawContextStrip(canvas, (width - context.screenWidthDp * physPerDp) / 2f, y, physPerDp, stripDp)
+        y += stripDp * physPerDp + 2 * m
+        val magPerDp = minOf((width - 2 * m) / context.screenWidthDp, (height - y - m) / stripDp).coerceAtLeast(0.5f)
+        val x = (width - context.screenWidthDp * magPerDp) / 2f
+        drawContextStrip(canvas, x, y, magPerDp, stripDp)
+        mainX = x
+        mainY = y
+        mainW = (context.screenWidthDp * magPerDp).toInt()
+        mainH = (stripDp * magPerDp).toInt()
+        ctxHoleX = x + context.screenWidthDp * magPerDp / 2f
+        ctxHoleY = y + context.holeCenterYDp * magPerDp
+        ctxHoleR = context.holeRadiusDp * magPerDp
+    }
+
+    private fun drawContextStrip(canvas: Canvas, x: Float, y: Float, pxPerDp: Float, stripDp: Float) {
+        context.density = pxPerDp
+        val w = context.widthPx
+        val h = stripDp * pxPerDp
+        val save = canvas.save()
+        canvas.translate(x, y)
+        canvas.clipRect(Rect.makeWH(w, h))
+        context.drawBackground(canvas, w, h, wallpaper, LocalTime.now().format(CLOCK))
+        context.drawHole(canvas, w / 2f)
+        gfx.canvas = canvas
+        painter.layoutHole(w / 2f, context.holeCenterYPx, context.holeRadiusPx)
+        painter.drawLaidOut(w.toInt(), h.toInt())
         canvas.restoreToCount(save)
         outline.color = 0xFF3A3D45.toInt()
         canvas.drawRect(x - 0.5f, y - 0.5f, x + w + 0.5f, y + h + 0.5f, outline)
@@ -401,7 +464,12 @@ class TunerWindow(initialSeed: Long) {
     }
 
     private fun touch(action: TouchInput.Action, px: Float, py: Float) {
-        painter.layout(mainW, mainH) // the painter's last layout may be a real-size frame
+        // The painter's last layout may be a real-size frame, so map with the main view's own layout.
+        if (phoneContext) {
+            painter.layoutHole(ctxHoleX - mainX, ctxHoleY - mainY, ctxHoleR)
+        } else {
+            painter.layout(mainW, mainH)
+        }
         creature.onTouch(
             TouchInput(
                 action = action,
@@ -489,26 +557,16 @@ class TunerWindow(initialSeed: Long) {
             syncControls()
         }
         p.add(choiceRow("palette", paletteBox, paletteSeeded) { paletteOverride = null })
-        appendageBox = JComboBox(Appendage.entries.toTypedArray())
-        appendageSeeded = JLabel()
-        appendageBox.addActionListener {
+        highlightBox = JComboBox(GenomeFields.HIGHLIGHTS.toTypedArray())
+        highlightSeeded = JLabel()
+        highlightBox.addActionListener {
             if (syncing) return@addActionListener
-            val a = appendageBox.selectedItem as Appendage
-            appendageOverride = if (a == seedGenome.appendage) null else a
+            val h = highlightBox.selectedItem as HighlightStyle
+            highlightOverride = if (h == seedGenome.highlight) null else h
             rebuild()
             syncControls()
         }
-        p.add(choiceRow("appendage", appendageBox, appendageSeeded) { appendageOverride = null })
-        feetBox = JComboBox(arrayOf(0, 2))
-        feetSeeded = JLabel()
-        feetBox.addActionListener {
-            if (syncing) return@addActionListener
-            val v = feetBox.selectedItem as Int
-            feetOverride = if (v == seedGenome.feet) null else v
-            rebuild()
-            syncControls()
-        }
-        p.add(choiceRow("feet", feetBox, feetSeeded) { feetOverride = null })
+        p.add(choiceRow("highlight", highlightBox, highlightSeeded) { highlightOverride = null })
 
         p.add(section("Mood"))
         val moods = JPanel(GridLayout(0, 4, 4, 4))
@@ -521,8 +579,8 @@ class TunerWindow(initialSeed: Long) {
         p.add(left(moods))
 
         p.add(section("Strands"))
-        val strandBox = JComboBox(arrayOf("0 (shader only)", "48", "96", "200", "500"))
-        strandBox.selectedItem = "96"
+        val strandBox = JComboBox(arrayOf("0 (shader only)", "120", "${Creature.DEFAULT_STRANDS}", "480", "960"))
+        strandBox.selectedItem = "${Creature.DEFAULT_STRANDS}"
         strandBox.addActionListener {
             val s = strandBox.selectedItem as String
             shaderOnly = s.startsWith("0")
@@ -545,6 +603,23 @@ class TunerWindow(initialSeed: Long) {
             }
         }
         p.add(flow(JLabel("Background"), bgBox, realBox, hiddenBox))
+        val wallBox = JComboBox(Wallpaper.entries.map { it.label }.toTypedArray()).apply {
+            selectedIndex = wallpaper.ordinal
+            addActionListener {
+                wallpaper = Wallpaper.entries[selectedIndex]
+                gallery.refresh()
+            }
+        }
+        val holeSpin = JSpinner(SpinnerNumberModel(context.holeRadiusDp.toDouble(), 3.0, 30.0, 0.5)).apply {
+            addChangeListener { context.holeRadiusDp = (value as Number).toFloat() }
+        }
+        val contextBox = JCheckBox("Phone context", phoneContext).apply {
+            addActionListener {
+                phoneContext = isSelected
+                gallery.refresh()
+            }
+        }
+        p.add(flow(contextBox, JLabel("Wallpaper"), wallBox, JLabel("Hole r dp"), holeSpin))
         val density = JSpinner(SpinnerNumberModel(phoneDensity, 1.0, 5.0, 0.0625)).apply {
             addChangeListener { phoneDensity = (value as Number).toDouble() }
         }
@@ -553,8 +628,9 @@ class TunerWindow(initialSeed: Long) {
         }
         p.add(flow(JLabel("Phone density"), density, JLabel("Monitor DPI"), dpi))
         p.add(note(
-            "Right column: 110 dp and 64 dp frames at physical size (set your monitor's real DPI), then 64 dp at " +
-                "1:1 phone pixels (density = `adb shell wm density` / 160).",
+            "Right column: the creature around a 9 dp and a 7 dp hole at physical size (set your monitor's real DPI), " +
+                "then a 9 dp hole at 1:1 phone pixels (density = `adb shell wm density` / 160). Phone context: a " +
+                "mock status bar and punch-hole, at physical size on top and magnified below (the mouse works there).",
         ))
 
         p.add(section("Time"))
@@ -604,8 +680,7 @@ class TunerWindow(initialSeed: Long) {
     private fun resetAll() {
         numberOverrides.clear()
         paletteOverride = null
-        appendageOverride = null
-        feetOverride = null
+        highlightOverride = null
         rebuild()
         syncControls()
     }
@@ -629,12 +704,9 @@ class TunerWindow(initialSeed: Long) {
         paletteBox.selectedItem = genome.palette.name
         paletteSeeded.text = "seed: ${seedGenome.palette.name}"
         paletteSeeded.foreground = if (paletteOverride != null) OVERRIDDEN else Color.GRAY
-        appendageBox.selectedItem = genome.appendage
-        appendageSeeded.text = "seed: ${seedGenome.appendage}"
-        appendageSeeded.foreground = if (appendageOverride != null) OVERRIDDEN else Color.GRAY
-        feetBox.selectedItem = genome.feet
-        feetSeeded.text = "seed: ${seedGenome.feet}"
-        feetSeeded.foreground = if (feetOverride != null) OVERRIDDEN else Color.GRAY
+        highlightBox.selectedItem = genome.highlight
+        highlightSeeded.text = "seed: ${seedGenome.highlight}"
+        highlightSeeded.foreground = if (highlightOverride != null) OVERRIDDEN else Color.GRAY
         syncing = false
     }
 
@@ -721,12 +793,14 @@ class TunerWindow(initialSeed: Long) {
             append("gravity %+.0f°  shake %s\n".format(Locale.ROOT, Math.toDegrees(gravityAngle), if (shakeLeft > 0f) "on" else "—"))
             append("eyes L %.2f R %.2f  gaze %+.2f %+.2f  lower %.2f  lid %+.2f\n".format(
                 Locale.ROOT, f.leftOpen, f.rightOpen, f.gazeX, f.gazeY, f.lowerLid, f.lidAngle))
-            append("body sx %.3f sy %.3f tilt %+.3f  fur lift %+.2f agit %.2f\n".format(
+            append("body sx %.3f sy %.3f tilt %+.3f  hair lift %+.2f agit %.2f  arms ${c.arms.pose}\n".format(
                 Locale.ROOT, c.body.scaleX, c.body.scaleY, c.body.tilt, f.furLift, f.furAgitation))
             val g = c.genome
-            append("seed=${g.seed} palette=${g.palette.name} appendage=${g.appendage} feet=${g.feet} tufts=${g.tuftCount}\n")
-            append("aspect=%.3f eye=%.3f spacing=%.3f line=%.3f fur=%.3f".format(
-                Locale.ROOT, g.bodyAspect, g.eyeSize, g.eyeSpacing, g.eyeLine, g.furLength))
+            append("seed=${g.seed} palette=${g.palette.name} highlight=${g.highlight}  step %.3f ms  paint %.2f ms (CPU)\n".format(Locale.ROOT, stepMs, drawMs))
+            append("crown=%.2f chin=%.2f width=%.2f hair=%.2f dens=%.2f curl=%.2f frizz=%.2f\n".format(
+                Locale.ROOT, g.crownHeight, g.chinDepth, g.ballWidth, g.hairLength, g.hairDensity, g.hairCurl, g.hairFrizz))
+            append("eye=%.2f dist=%.2f angle=%.0f pupil=%.2f arm=%.2f/%.3f hand=%.2f at %.0f°".format(
+                Locale.ROOT, g.eyeSize, g.eyeDistance, g.eyeAngle, g.pupilSize, g.armLength, g.armThickness, g.handSize, g.armAngle))
         }
     }
 
@@ -796,9 +870,10 @@ class TunerWindow(initialSeed: Long) {
 
         fun refresh() {
             // Only re-render when the page, background or shader changed since the last render.
-            if (first == lastFirst && background == lastBg && gfx.source === lastSource) return
+            val look = if (phoneContext) "ctx:${wallpaper.name}:${context.holeRadiusDp}" else "bg:${background.name}"
+            if (first == lastFirst && look == lastLook && gfx.source === lastSource) return
             lastFirst = first
-            lastBg = background
+            lastLook = look
             lastSource = gfx.source
             val gen = ++generation
             title.text = "Seeds $first – ${first + GALLERY_PAGE - 1} (click to open, rendered at t = 0)"
@@ -824,11 +899,19 @@ class TunerWindow(initialSeed: Long) {
             val source = gfx.source
             val bg = background
             val firstSeed = first
+            val ctx = if (phoneContext) PhoneContext(density = 2f, holeRadiusDp = context.holeRadiusDp) else null
+            val wall = wallpaper
             Thread({
                 val off = Offscreen(source)
                 for (i in 0 until GALLERY_PAGE) {
                     if (generation != gen) return@Thread
-                    val img = off.render(Creature(Genome.from(firstSeed + i)), 0f, GALLERY_CELL, GALLERY_CELL, bg)
+                    val c = Creature(Genome.from(firstSeed + i))
+                    val img = if (ctx != null) {
+                        c.step(0f)
+                        off.renderContext(c, ctx, wall, 150f, 100f)
+                    } else {
+                        off.render(c, 0f, GALLERY_CELL, GALLERY_CELL, bg)
+                    }
                     val buffered = ImageIO.read(ByteArrayInputStream(Offscreen.png(img)))
                     img.close()
                     SwingUtilities.invokeLater { if (generation == gen) labels[i].icon = ImageIcon(buffered) }
@@ -837,7 +920,7 @@ class TunerWindow(initialSeed: Long) {
         }
 
         private var lastFirst = Long.MIN_VALUE
-        private var lastBg: Background? = null
+        private var lastLook: String? = null
         private var lastSource: String? = null
     }
 
@@ -880,5 +963,7 @@ class TunerWindow(initialSeed: Long) {
         const val GALLERY_PAGE = GALLERY_COLUMNS * GALLERY_ROWS
         const val GALLERY_CELL = 200
         val OVERRIDDEN = Color(0x30, 0x70, 0xD0)
+        const val CONTEXT_STRIP_DP = 130f
+        val CLOCK: DateTimeFormatter = DateTimeFormatter.ofPattern("H:mm")
     }
 }

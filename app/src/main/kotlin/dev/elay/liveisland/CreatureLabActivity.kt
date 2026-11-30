@@ -1,5 +1,6 @@
 package dev.elay.liveisland
 
+import dev.elay.liveisland.core.seed.Genome
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.graphics.Color
@@ -159,7 +160,7 @@ class CreatureLabActivity : Activity() {
         seedField.setText(seed.toString())
         val mood = if (::view.isInitialized) view.creature.mood else Mood.CONTENT
         view.drawStrands = !shaderOnly
-        val c = Creature(TempGenomes.from(seed), strandCount = strands).also {
+        val c = Creature(Genome.from(seed), strandCount = strands).also {
             it.setMood(mood)
             it.setHidden(hidden)
         }
@@ -206,7 +207,7 @@ class CreatureLabActivity : Activity() {
         readout.text = buildString {
             append("state ${c.frameState}  target $target  measured %.1f fps\n".format(view.measuredFps))
             append("mood ${c.mood}  strands ${if (shaderOnly) "0 (shader only)" else c.strands.strandCount}\n")
-            append(TempGenomes.describe(c.genome))
+            append(c.genome.describe())
         }
     }
 

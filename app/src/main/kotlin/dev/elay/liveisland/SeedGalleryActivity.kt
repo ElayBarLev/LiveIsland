@@ -1,5 +1,6 @@
 package dev.elay.liveisland
 
+import dev.elay.liveisland.core.seed.Genome
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
@@ -111,7 +112,7 @@ class SeedGalleryActivity : Activity() {
         worker = Thread({
             for (seed in first until first + PAGE) {
                 if (Thread.currentThread().isInterrupted) return@Thread
-                val creature = Creature(TempGenomes.from(seed))
+                val creature = Creature(Genome.from(seed))
                 creature.step(0f)
                 renderer.bind(creature)
                 val picture = Picture()
@@ -153,7 +154,7 @@ class SeedGalleryActivity : Activity() {
     private fun saveRejects() {
         val f = rejectsFile ?: return
         f.writeText(rejects.joinToString(separator = "\n", postfix = if (rejects.isEmpty()) "" else "\n") {
-            TempGenomes.describe(TempGenomes.from(it))
+            Genome.from(it).describe()
         })
     }
 

@@ -12,6 +12,8 @@ import dev.elay.liveisland.core.seed.Appendage
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.min
+import kotlin.math.sin
+import kotlin.math.cos
 import kotlin.math.sqrt
 
 /**
@@ -44,6 +46,10 @@ class CreatureRenderer(shaderSource: String) {
     private var groomLen = FloatArray(0)
     private var groomCos = FloatArray(0)
     private var groomSin = FloatArray(0)
+
+    /** Body pose for this frame, applied to strand points (strands live in un-posed body space). */
+    private var poseCos = 1f
+    private var poseSin = 0f
     private val rim = FloatArray(RIM_BUCKETS * 2)
     private val rimCount = FloatArray(RIM_BUCKETS)
     private val rimTmp = FloatArray(RIM_BUCKETS * 2)
@@ -119,11 +125,12 @@ class CreatureRenderer(shaderSource: String) {
         val pose = c.body
         val g = c.genome
 
-        // Mood squash/scale on top of the body pose; keep the area of the squash constant.
-        val squash = face.bodySquash.coerceIn(0.6f, 1.6f)
-        val sx = pose.scaleX * face.bodyScale / sqrt(squash)
-        val sy = pose.scaleY * face.bodyScale * squash
-        val tilt = pose.tilt + face.tilt
+        // `body` is the final transform: core already folds mood squash/scale/tilt, jiggle and breathing into it.
+        val sx = pose.scaleX
+        val sy = pose.scaleY
+        val tilt = pose.tilt
+        poseCos = cos(tilt)
+        poseSin = sin(tilt)
         val furLen = g.furLength * (1f + 0.6f * face.furLift).coerceIn(0.3f, 2f)
 
         updateRim(c)
@@ -221,14 +228,16 @@ class CreatureRenderer(shaderSource: String) {
             val gl = groomLen[i]
             val gc = groomCos[i] * gl
             val gs = groomSin[i] * gl
-            var px = centerX + rx * scale
-            var py = centerY + ry * scale
+            var px = posedX(c, rx, ry)
+            var py = posedY(c, rx, ry)
             for (j in 1 until s.perStrand) {
                 val k = s.index(i, j)
                 val vx = lerp(s.prevX[k], s.x[k], a) - rx
                 val vy = lerp(s.prevY[k], s.y[k], a) - ry
-                val x = centerX + (rx + gc * vx - gs * vy) * scale
-                val y = centerY + (ry + gs * vx + gc * vy) * scale
+                val bx = rx + gc * vx - gs * vy
+                val by = ry + gs * vx + gc * vy
+                val x = posedX(c, bx, by)
+                val y = posedY(c, bx, by)
                 lines[o++] = px
                 lines[o++] = py
                 lines[o++] = x
@@ -239,6 +248,21 @@ class CreatureRenderer(shaderSource: String) {
         }
         strandPaint.strokeWidth = (scale * 0.010f).coerceAtLeast(1f)
         canvas.drawLines(lines, 0, o, strandPaint)
+    }
+
+    /** Un-posed body space → pixels through the body pose: offset + rotate(tilt) · scale(sx, sy). */
+    private fun posedX(c: Creature, x: Float, y: Float): Float {
+        val p = c.body
+        val qx = x * p.scaleX
+        val qy = y * p.scaleY
+        return centerX + (p.offsetX + qx * poseCos - qy * poseSin) * scale
+    }
+
+    private fun posedY(c: Creature, x: Float, y: Float): Float {
+        val p = c.body
+        val qx = x * p.scaleX
+        val qy = y * p.scaleY
+        return centerY + (p.offsetY + qx * poseSin + qy * poseCos) * scale
     }
 
     /** Eyes in body space (canvas already carries the pose). Screen-left eye uses `leftOpen`. */

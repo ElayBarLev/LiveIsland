@@ -9,6 +9,16 @@ Decisions this plan rests on (30 Nov 2026, see [decisions.md](decisions.md)): **
 only** (no Canvas fallback renderer), **rules + quip bank** for the brain (no models in the app), **app overlay first**
 (the accessibility host waits for wave 2).
 
+## Status
+
+| Milestone | State |
+|---|---|
+| M0 Foundation | Done (`180ea1c`). The Kotlin tester hasn't been run on the 15R yet |
+| M1 `:core` v0 | Done (68 tests). Motion constants are untuned guesses, and the Hebrew quips need a native read |
+| M2 `:render` v0 + lab + gallery | Done, checked on the API 37 emulator (`scripts/setup-emulators.sh`, AVD `li-api37`). Fur-edge look at magnified size still needs work |
+| M5 `:oem` v0 | Done. The ColorOS component names are unverified on ColorOS 17; onboarding wiring moves into M3 |
+| M3, M4, M6 | Not started |
+
 ## Module layout
 
 ```

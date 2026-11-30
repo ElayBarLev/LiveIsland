@@ -26,7 +26,9 @@ lives in an overlay near the camera hole and reacts on-device to what's on scree
 | Hole shape | The hair ball wraps whatever the camera hole looks like: a circle normally, and the **pill** shape when the system island (Fluid Cloud capsule) expands around it, morphing smoothly between the two (30 Nov 2026) |
 | Hair | **Strands only**: every bit of hair is a simulated/drawn strand, no shader fur mass or layered lock textures (30 Nov 2026) |
 | Arms | **Hidden in idle**; they come out only for certain emotes and reactions (30 Nov 2026) |
-| Eyes | Several styles are prototyped side by side; Elay picks (30 Nov 2026) |
+| Eyes | Several styles are prototyped side by side; Elay picks (30 Nov 2026). Seven are built (CLASSIC, PIP, SCREEN, GLOSSY, TALL, LINE, OWL; see research/eyes.md). **Pick pending**; every seed uses CLASSIC until then |
+| Desktop tuner | A PC tool (`:tuner`, Skiko + Swing) that runs the **same** `:core` simulation and `:paint` drawing code as the phone, for tuning the procedural look (30 Nov 2026) |
+| Module split | `:core` (pure Kotlin/JVM) · `:paint` (pure Kotlin/JVM drawing over a tiny `Gfx` interface) · `:render` (Android backend) · `:platform` · `:oem` · `:app` · dev-only `:tuner` (built in wave 1) |
 | Language | **Kotlin everywhere** for new modules; the Java tester is ported to Kotlin in wave 1 (30 Nov 2026) |
 | minSdk | **33**, AGSL only, no Canvas fallback renderer (30 Nov 2026) |
 | Wave 1 brain | **Rules + hand-written EN/HE quip bank**. No models in the app; llama.cpp is only benchmarked (30 Nov 2026) |
@@ -38,15 +40,16 @@ lives in an overlay near the camera hole and reacts on-device to what's on scree
 
 | Topic | Proposal | Source |
 |---|---|---|
-| Module split | `core` (pure Kotlin/JVM: mood, generator, physics, brain) · `render` (AGSL + Canvas fallback) · `platform` (overlay, accessibility, UsageStats, Live Updates; plain Android only) · `oem/` (optional ColorOS/Samsung/Xiaomi adapters) | chat plan |
 | Feature checks | Check capabilities, not brands: frame-rate votes ≥ 35, Live Updates ≥ 36, MetricStyle ≥ 37 (AGSL and cutout are covered by minSdk 33) | chat plan |
+| Motion model | Overlapping action first, then f/ζ/r second-order dynamics, mood blending on a valence/arousal plane, and the tuner as an animator's workbench | research/03 |
+| Island detection | Tiered: our own Live Updates (always) → notification-listener heuristics (if granted) → optional accessibility probe for exact bounds (wave 2); calibrate the 15R capsule on the phone | research/04 |
 | Overlay host (wave 2) | Add an accessibility overlay (can draw over the status bar / camera hole) next to the app overlay, Lagoon-style | research/01, research/02 |
-| Fur | One AGSL Paint shader (signed-distance blob + noise-feathered edge) plus 200–1,000 strands driven by 50–200 DFTL guide strands on the CPU | research/02 |
+| Fur | ~~One AGSL shader mass plus a few hundred strands~~: superseded by "Hair: strands only" (DFTL guides + thousands of child strands as triangle strips) | research/02 |
 | Battery | Frame-rate state machine: SLEEP 0 / IDLE 30 / ACTIVE 60 / TOUCH boost / HIDDEN | research/02 |
 | Brain (after wave 1) | Rules → EmbeddingGemma (text the user allows) → hand-written EN+HE quip bank → optional tiny LLM rewrite | research/02 |
 | LLM runtime | llama.cpp on CPU (official Kotlin example) first; NPU only for a vision encoder later; Gemini Nano only for in-app chat (it's foreground-only) | research/02 |
 | Model shortlist | Qwen3.5-0.8B or Granite 4.0 Nano (Apache-2.0) + LoRA; LFM2.5-230M as the faster option (non-OSI licence) | research/02 |
-| Local tooling | `scripts/setup-emulators.sh`, `test-matrix.sh` (API 31/33/36/37 emulators), `phone.sh`, `release.sh` | chat plan |
+| Local tooling | `setup-sdk.sh`, `setup-emulators.sh`, `phone.sh` and `make-release-key.sh` exist; `test-matrix.sh` (API 33/36/37 emulators), `measure.sh` and `release.sh` are still to write | chat plan |
 
 ## Key facts that shape the design
 

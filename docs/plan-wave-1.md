@@ -11,13 +11,29 @@ only** (no Canvas fallback renderer), **rules + quip bank** for the brain (no mo
 
 ## Status
 
+Last updated 30 Nov 2026, at `c09527f` on branch `wave-1`.
+
 | Milestone | State |
 |---|---|
 | M0 Foundation | Done (`180ea1c`). The Kotlin tester hasn't been run on the 15R yet |
-| M1 `:core` v0 | Done (68 tests). Motion constants are untuned guesses, and the Hebrew quips need a native read |
-| M2 `:render` v0 + lab + gallery | Done, checked on the API 37 emulator (`scripts/setup-emulators.sh`, AVD `li-api37`). Redesigned 30 Nov 2026: hair ball around the camera hole with eyes and tiny arms (see "Creature look" in decisions.md) |
+| M1 `:core` v0 | Done (85 core tests). Motion constants are untuned guesses, and the Hebrew quips need a native read |
+| M2 `:render` v0 + lab + gallery | Done, checked on the API 37 emulator (`scripts/setup-emulators.sh`, AVD `li-api37`). Redesigned 30 Nov 2026 as a hair ball around the camera hole (decisions.md "Creature look"), then: **strand-only hair** (216 guides → 2400 child strands), the **circle ↔ pill hole morph** for the system island, **arms hidden in idle**, and **seven eye styles** prototyped. Rig guide: [rig.md](rig.md) |
+| Desktop tuner (`:tuner`) | Done: same `:paint` code on the PC, live sliders, island toggle, eye picker, shader hot reload, headless sheets (`--montage`, `--moods`, `--morph`, `--eyes-sheet`, `--bench`). See [tuner.md](tuner.md) |
 | M5 `:oem` v0 | Done. The ColorOS component names are unverified on ColorOS 17; onboarding wiring moves into M3 |
-| M3, M4, M6 | Not started |
+| M3 `:platform` overlay | Not started. Needs the phone. First test: can an app overlay draw (and take touches) in the status bar around the hole and under the capsule? |
+| M4, M6 | Not started |
+
+**Open before M3:**
+
+- **Eye style:** Elay picks from the shoot-out ([research/eyes.md](research/eyes.md)); suggested PIP as the main style
+  with TALL and CLASSIC as rarer seeded variants. Then `Genome.from` draws it (appended at the end of the draw order).
+- **Phone first run:** `scripts/phone.sh uninstall-old` once (the Obtainium build uses the burned key), then
+  `scripts/phone.sh run`.
+- **Motion polish (research/03):** overlapping action (eyes lead; lids, body, fur and arms follow), then the f/ζ/r
+  second-order dynamics model.
+- **Known rough edges:** on a pill the arms come out at its far ends; soot-coloured arms are low-contrast on black;
+  collapsing the pill whips the hair (≈ 6.5 s to settle); 80 of 216 guides idle on a round hole; the `drawVertices`
+  vertex-offset crash was worked around, not understood.
 
 ## Module layout
 

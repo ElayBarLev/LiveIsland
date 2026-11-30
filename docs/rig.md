@@ -1,21 +1,12 @@
 # The creature rig: how the body, hair, eyes and arms work
 
-This is a guide to the creature as it is built **today** (commit `d9db96d`, 30 Nov 2026). It is written for Elay and
+This is a guide to the creature as it is built **today** (commit `c09527f`, 30 Nov 2026). It is written for Elay and
 for a professional animator who doesn't read Kotlin. Every number here comes from the code. File names point to where
 each piece lives, so a programmer can find it.
 
-> **In progress: three things are changing right now** (see [decisions.md](decisions.md), 30 Nov 2026). Other branches
-> are working on them, so parts of this guide will soon be out of date:
->
-> - **Hair becomes strands only.** Today the hair is a shader "mass" plus a few hundred drawn strands on top
->   (§ 5.4). The shader mass and its hashed hair locks will go away, and every bit of hair will be a strand.
-> - **The hole gets a pill morph.** Today the hole is always a circle of radius 1. When the system island (the ColorOS
->   Fluid Cloud capsule) is showing, the hole will grow into a pill, and the hair ball will wrap it smoothly. See
->   [research/03 § 3](research/03-procedural-animation.md#3-shape-morphing-the-ball-around-a-circle-or-a-pill) and
->   [research/04](research/04-island-shape-detection.md).
-> - **Arms hide in idle.** Today the arms are always out and pose per mood (§ 7). They will stay hidden in the hair
->   while idle and come out only for some emotes and reactions.
-> - **Eye styles** are being prototyped side by side; the eye drawing in § 6.1 is the current default style.
+> **Current state.** All hair is strands (§ 5), the hole can morph into the island's pill shape (§ 5.5), and the arms
+> stay hidden in the hair until an emote brings them out (§ 7). **The eye style is not chosen yet**: seven styles are
+> prototyped (§ 6.1, [research/eyes.md](research/eyes.md)) and every seed uses CLASSIC until Elay picks.
 
 Related: [tuner.md](tuner.md) (the desktop tool that runs this rig), [research/02](research/02-mascot-fur-and-tiny-llms.md)
 (where the design came from), [research/03](research/03-procedural-animation.md) (ways to make it smoother and cuter).
@@ -25,7 +16,7 @@ Related: [tuner.md](tuner.md) (the desktop tool that runs this rig), [research/0
 ## 1. The creature in one picture
 
 There is no visible body. **The camera hole is the body.** A ball of hair grows all around the hole. Two big eyes sit in
-the hair below the hole, and two tiny arms poke out of the lower sides.
+the hair below the hole, and two tiny arms are tucked inside the hair until an emote brings them out.
 
 ```
                  . ' ' ' ' ' .            ← hair ball (an ellipse that contains the hole)
@@ -35,7 +26,7 @@ the hair below the hole, and two tiny arms poke out of the lower sides.
           :        '-----'         :
            '   .---.      .---.   '
        \__.   ( o  )    ( o  )   .__/     ← two eyes in the hair, below the hole
-        ^   '  '---'      '---' '   ^     ← tiny arms: shoulder inside the hair, hand outside
+        ^   '  '---'      '---' '   ^     ← tiny arms: tucked in the hair, out only for emotes
        hand     ' . . . . . . '    hand
 ```
 
@@ -70,9 +61,10 @@ hole is in pixels and how big it is (`CreaturePainter.layoutHole(x, y, radiusPx)
           y ≈ +2.9 ─ ─ ─ ┴ ─ ─ ─ bottom of the ball (eye bottom + chinDepth)
 ```
 
-**The hole never moves.** Every other part (hair, eyes, arms) is moved by a whole-body transform called the **body pose**
-(§ 4), which pivots around the centre of the hair ball, not the hole. So when the creature squashes, bounces or tilts,
-the ball wobbles *around* the fixed camera.
+**The hole is never posed.** Every other part (hair, eyes, arms) is moved by a whole-body transform called the **body
+pose** (§ 4), which pivots around the centre of the hair ball, not the hole. So when the creature squashes, bounces or
+tilts, the ball wobbles *around* the fixed camera. The hole only changes shape when the system island opens around it:
+then it stretches into a pill and the hair, face and shoulders follow (§ 5.5). The lens itself stays at the origin.
 
 ---
 
@@ -81,12 +73,16 @@ the ball wobbles *around* the fixed camera.
 ```mermaid
 flowchart LR
     S[seed: one 64-bit number] --> R[SplitMix64 random stream<br/>fixed draw order]
-    R --> G[Genome<br/>20 numbers + palette + highlight style]
+    R --> G[Genome<br/>20 numbers + palette + highlight + eye style]
     G --> A[Anatomy<br/>positions in body space]
     G --> T[Temperament<br/>timing: springs, blinks, saccades]
-    A --> H[HairGroom<br/>240 strand roots on 4 rings]
+    A --> H[HairGroom<br/>216 guide strands on 4 rings]
+    H --> HC[HairChildren<br/>2400+ drawn child strands]
     A --> AR[Arms<br/>shoulders, bone lengths]
-    A --> P[Painter + shader<br/>ball ellipse, eyes]
+    HC --> P[Painter<br/>strands, arms, eyes]
+    A --> P
+    HS[HoleShape<br/>circle or pill] --> H
+    HS --> P
 ```
 
 ### 3.1 Genome (`core/.../seed/Genome.kt`)
@@ -120,7 +116,11 @@ The full list with ranges is in the tunables table (§ 10.1).
 6. **Arm bones**: upper arm = 52% of `armLength`, forearm = 48%.
 
 `Anatomy.edgeDistance(direction)` gives the distance from the hole centre to the ball's edge in any direction. The hair
-groom and the shader both use it.
+groom and the child strands use it to fill the ball. Anatomy is laid out for a **round** hole; on a pill the hair
+roots, face and shoulders are shifted along the pill instead of re-laying out the anatomy (§ 5.5).
+
+`eyeStyle` is in the genome but **not drawn from the seed yet**: it is always `EyeStyle.DEFAULT` (CLASSIC). When Elay
+picks, the seeded draw is appended at the end of the draw order, so existing creatures keep their other genes.
 
 ---
 
@@ -230,20 +230,26 @@ DIZZY/WORRIED 2.6 s. The amplitude is a constant ±2% of height.
 
 ### 5.1 Guide strands and the groom (`physics/StrandField.kt`, `physics/HairGroom.kt`)
 
-The hair simulation uses **240 strands** by default, each a chain of **5 particles** (4 segments). Particle 0 is the
-root and is pinned. The data lives in flat arrays, so stepping allocates nothing.
+The hair is **standard guide/child hair**: a small number of simulated **guide** strands move, and thousands of drawn
+**child** strands copy them (§ 5.4).
 
-`HairGroom` places the roots on **four rings** between the hole and the ball's edge, at 20%, 47%, 73% and 93% of the way
-out. The outer rings get more strands (13%, 20%, 27%, 40%) because they are longer around and make the silhouette.
-Within a ring the spacing is even plus up to ±45% jitter, so you never see spokes.
+The simulation runs **216 guide strands**, each a chain of **5 particles** (4 segments). Particle 0 is the root and is
+pinned. The data lives in flat arrays, so stepping allocates nothing.
 
-Per strand, from the seed:
+`HairGroom` places the guides on a **regular grid** so the children can blend neighbours:
 
-- **Direction**: straight out from the hole, plus a random scatter that grows with `hairFrizz` (±0.08 … ±0.48 rad).
-- **Length**: `hairLength · (0.35 + 0.65 · ringDepth) · jitter`. Inner strands are short (texture), outer ones long
-  (silhouette). The jitter grows with frizz.
-- **Curl**: each segment turns by `±hairCurl · (0.12 … 0.42)` radians more than the last, so a curly strand is an arc.
-  The direction (left or right) is random per strand.
+- **4 depth rings** across the hair, at 6%, 36%, 66% and 94% of the way from the hole edge to the ball's edge.
+- On each ring a **loop of 54 guides** around the hole shape: the right half-circle cap (17 guides, 11.25° apart, top
+  to bottom), 10 guides along the bottom straight side, the left cap (17), then 10 along the top side.
+- On a round hole the straight sides have zero length, so their 20 guides per ring sit on the cap ends (80 of the 216
+  do no useful work until the hole becomes a pill).
+
+Per guide, from the seed:
+
+- **Direction**: straight out from the hole edge, plus a random scatter that grows with `hairFrizz` (±0.06 … ±0.36 rad).
+- **Length**: `hairLength · (0.7 + 0.3 · depth) · jitter`. Inner hair is a little shorter; the jitter grows with frizz.
+- **Curl**: each segment turns by `±hairCurl · (0.1 … 0.38)` radians more than the last, so a curly strand is an arc.
+  The direction (left or right) is random per guide.
 
 The **rest shape** (where each strand wants to be) is recomputed every step from the groom plus two live effects:
 
@@ -256,7 +262,7 @@ The **rest shape** (where each strand wants to be) is recomputed every step from
 Each physics step (60 per second) runs **DFTL** (Müller, Kim & Chentanez 2012) once over every strand:
 
 1. **Predict**: move every particle by its velocity and the forces.
-2. **Follow the leader**: walk from root to tip. Push each particle out of the hole (radius 1.04), then pull it back to
+2. **Follow the leader**: walk from root to tip. Push each particle out of the hole shape (grown by 4%), then pull it back to
    exactly its segment length from its parent. Strands therefore **never stretch**.
 3. **Fix velocities**: velocity = movement / time, minus 0.9 × the next particle's correction. This keeps the chain
    from swinging as if each particle were much heavier than the next.
@@ -268,7 +274,7 @@ Forces on each particle (accelerations, in hole radii per second²):
 | Gravity | phone gravity × 2.2 | the hair hangs toward the floor when you tilt the phone |
 | Inertia | −phone linear acceleration × 0.9 − body jiggle acceleration × 1.2 | the hair sloshes when you move the phone or the body bounces |
 | Groom spring | 70 × (rest − position), stronger when fluffed | the hair springs back to its style |
-| Drag | velocity × e^(−3·dt) | air resistance, calms it down |
+| Drag | velocity × e^(−4·dt) | air resistance, calms it down |
 | Combing | under the finger (radius 1), velocity blends toward the finger's velocity | strokes move the hair |
 | Agitation | sin/cos jitter at 7 Hz, amplitude 16 × agitation | DIZZY/SURPRISED fur buzz; out of phase per strand (golden angle) |
 
@@ -282,35 +288,63 @@ as **at rest**, which lets the frame-rate machine slow down or stop.
 Physics always runs at a fixed 60 Hz, whatever the screen does. The renderer draws between the previous and the current
 physics step using `alpha` (0..1), so motion stays smooth at 30, 60 or 120 Hz.
 
-### 5.4 How hair is drawn today (`paint/.../CreaturePainter.kt`, `creature.agsl`)
+### 5.4 How hair is drawn (`physics/HairChildren.kt`, `paint/.../CreaturePainter.kt`)
 
-Today there are **two hair layers**. The first will be removed (see the note at the top).
+**All hair is strands.** There is no shader fur and no second hair type.
 
-1. **Shader mass** (`creature.agsl`, one GPU pass over the creature's bounding box):
-   - a dense dark **mass** with radial streak texture and fake ambient occlusion (darker toward the hole);
-   - **four layers of hashed hair locks** that make a soft, noise-feathered silhouette. Back layers are darker (depth),
-     tips are lighter, and the upper left is lit;
-   - a faint **rim glow** for dark coats, so they read on dark wallpapers;
-   - the **black hole disc** on top, never posed.
+- **Children.** `HairChildren` builds **2400** child strands by default (the tuner and the Lab can pick 600–3600). Each
+  child blends **four guides**: the two neighbours around the hole × the two rings either side of its depth. Its shape
+  is the weighted average of their root→particle offsets, scaled by its own length, turned by its own lean, plus a
+  seeded sideways wave (frizz and curl) that grows toward the tip.
+- **Roots fill the whole ball**, from slightly *inside* the hole edge (the hole is drawn on top, so hair seems to come
+  out from under it and there's no bald ring) out to the edge. Deep children lean a lot (up to 0.75 rad) so they lie
+  across the mass and leave no radial gaps; outer children stay close to their guides.
+- **Pill sides.** A second pool of children waits along the straight sides. As the hole stretches into a pill, more of
+  them are drawn, at the caps' density, in a low-discrepancy order so they fill in evenly.
+- **Drawing.** Each child is a **feathered triangle strip** (opaque centre line, transparent edges, so it looks
+  antialiased), smoothed with one Chaikin pass when it's big enough on screen. Colour is per vertex: **darker the deeper
+  it is rooted**, and **thinner, lighter and more see-through toward the tip**. Three depth layers (deep, middle,
+  outer) are drawn back to front, one `drawTriangles` call per layer and per 1024 strands.
+- **The shader** (`creature.agsl`) draws only the **black hole shape** (circle or pill), last and unposed, like the real
+  cutout on top of the screen.
 
-   The simulation bends this silhouette through **24 rim buckets**: the painter averages how far the outer strands' tips
-   have moved (radially and sideways) in each 15° slice and passes that to the shader.
-2. **Strands** (Canvas lines, three batched calls): each simulated strand is smoothed with one Chaikin corner-cutting
-   pass, then drawn as
-   - inner-ring strands: a faint sheen over the mass;
-   - outer-ring strands: dark near the root,
-   - and a lighter, thinner tip section (the last third).
+Draw order, back to front: **deep hair → the shoulder half of any arm that is out → middle and outer hair → the rest of
+the arms (unless the hands are over the eyes) → eyes → arms (when the hands are over the eyes) → hole**.
 
-Draw order, back to front: **shader (mass + hole) → arms (unless the hands are over the eyes) → strands → eyes → arms
-(when the hands are over the eyes)**.
+Cost on the PC (tuner `--bench`, 2400 children): about 0.06 ms per frame for the simulation and 0.29 ms (round) /
+0.65 ms (pill) for the painter's CPU work. The phone's GPU cost (about 36,000 vertices per frame round, twice that
+on a pill) is **not measured yet** (M6).
+
+### 5.5 The hole: circle and pill (`body/HoleShape.kt`)
+
+When the system island (the ColorOS Fluid Cloud capsule) expands around the lens, the creature wraps it. The hole is a
+**stadium**: every point within `radius` of a horizontal segment of `2 · halfLength`, centred `centerX` right of the
+lens. `halfLength = 0` is the round hole.
+
+- `Creature.setHoleShape(halfLength, offsetX, radius)` sets a target. The shape follows on an **under-damped spring**
+  (≈ 2.2 Hz, damping ratio 0.5): a short **squeeze** first (8% the other way for 70 ms, anticipation), then the
+  stretch with about 14% **overshoot**, settled in about 0.8 s. Collapsing back to a circle turns the leftover speed
+  into a little "gulp" of the radius.
+- **Roots ride on it.** Roots on a cap keep their angle (the caps slide apart); roots on a straight side keep their
+  fraction of the side (the sides stretch). The strands lag and settle behind (secondary motion).
+- **The face and shoulders follow.** The eyes stay centred under the pill (and drop if the pill is taller than the
+  hole); the shoulders move out by the half-length, so on a pill the arms come out at its far ends.
+- The default capsule (half-length 3, radius 1.3: about 4.3× the hole's width) is a **guess** until it's measured on
+  the 15R. How the app will know the island is showing is researched in [research/04](research/04-island-shape-detection.md);
+  for now the tuner and the Lab have an Island toggle.
 
 ---
 
 ## 6. Eyes
 
-### 6.1 Geometry (`CreaturePainter.drawEyes`)
+### 6.1 Styles and geometry (`paint/.../EyePainter.kt`)
 
-Each eye is an ellipse (0.94 × 1.04 of the eye radius, slightly tall), drawn inside the posed body:
+The eyes are drawn by `EyePainter` in one of seven **`EyeStyle`s**: CLASSIC (the default below), PIP (small roaming
+pupil in a big white), SCREEN (glowing rounded rectangles, no pupil), GLOSSY (big two-tone iris and a lash line), TALL
+(jelly-bean eyes), LINE (ink bars with floating brows) and OWL (no white, a big iris whose pupil dilates). All styles
+share the same lid geometry and read the same face channels; [research/eyes.md](research/eyes.md) compares them.
+
+The CLASSIC eye is an ellipse (0.94 × 1.04 of the eye radius, slightly tall), drawn inside the posed body:
 
 - a soft dark **socket** so the eye sits in the hair;
 - the **eye white**, with a lid shadow along its top;
@@ -360,7 +394,7 @@ lowers the gaze by 0.25. Once that has settled, the frame machine goes to SLEEP 
 
 ## 7. Arms (`core/.../body/Arms.kt`)
 
-> In progress: arms will be **hidden in idle** and come out only for emotes. This describes today's always-out arms.
+**The arms are hidden in idle.** They live tucked in the hair and come out only for emotes and reactions (§ 7.2).
 
 Each arm is a tiny two-bone limb:
 
@@ -377,8 +411,10 @@ Each arm is a tiny two-bone limb:
   makes it lag (0.8 ×).
 - The hand can't go further than 97% of the arm's reach or closer than 35%.
 - **The elbow** comes from the two-bone IK solution. Of the two answers it always picks the lower one.
-- **Drawing**: one round-capped quadratic curve from the shoulder through the elbow to the hand. The shoulder half is
-  drawn 1.3× thicker (taper), the hand is a round dot with a small glint, and dark coats get a light rim.
+- **The shoulders** follow the hole shape: on a pill they move out by its half-length.
+- **Drawing**: the shoulder half is drawn 1.3× thicker (taper) and **under the outer hair**, so the arm seems to come
+  out of the fur; the forearm and the hand (a round dot with a small glint) are drawn over the hair. Dark coats get a
+  light rim.
 
 ### 7.1 Poses
 
@@ -400,6 +436,28 @@ Some poses are short animations that wind down into a resting hold.
 | (finger down nearby) | REACH_FINGER | the nearer hand reaches for the finger | while touching |
 
 When the hands are near the eyes (COVER_EYES, CHEEKS, RUB_EYES), the arms are drawn **in front of** the eyes.
+
+### 7.2 When the arms come out (`Arms.VISIBILITY`)
+
+Each arm has an **extension** (0 = tucked, 1 = out). It pops out on a quick, bouncy spring (ω² 480, damping 0.42) and
+slips back in on a softer, non-bouncy one (ω² 220, damping 1). A tucked arm (extension under 4%) isn't drawn at all.
+The pose's hand target is pulled toward the shoulder while the arm is tucked, so it pushes the hair aside as it comes
+out.
+
+| Pose | Arms out | For how long after the pose starts |
+|---|---|---|
+| REST (content), DROOP (hungry) | none | |
+| WAVE (happy) | both | 2.2 s |
+| RUB_EYES (sleepy) | the rubbing arm | 2.4 s |
+| REACH (curious) | the reaching arm | 2.8 s |
+| WOBBLE (dizzy) | both | 2.6 s |
+| COVER_EYES (worried) | both | 3.2 s |
+| HUFF (annoyed) | both | 1.3 s |
+| FLAIL (surprised) | both | 1.6 s |
+| CHEEKS (petted) | both | while it lasts |
+| REACH_FINGER (finger nearby) | the nearer arm | while the finger is down |
+
+So a mood that is *held* (worried, curious) shows its gesture as a beat and then tucks the arms back in.
 
 ---
 
@@ -470,18 +528,18 @@ step(dt):
   blinker, saccades, doze spring, breathing phase
   fixed 60 Hz loop (accumulator, max 8 steps per frame):
       body jiggle spring
-      if the sim runs (ACTIVE/TOUCH): hair DFTL step, arms step
+      if the sim runs (ACTIVE/TOUCH): hole shape spring (circle ↔ pill), hair DFTL step, arms step
   alpha = leftover / step  (render interpolation)
   compose: face = springs + saccades + blinks + doze;  body pose = squash · jiggle · breath
   rest check → frame state machine
 
 draw (CreaturePainter):
-  rim buckets from the strand tips → shader (mass, locks, glow, hole)
-  arms → strands (3 batched line calls) → eyes (inside the body pose)
+  child strands from the interpolated guides → deep hair → shoulder halves → middle + outer hair
+  → forearms and hands → eyes (inside the body pose) → hole (shader, unposed)
 ```
 
-Cost: the code estimates DFTL at about 1 µs per strand per step, so ≈ 0.25 ms per step for 240 strands. This is an
-estimate, not a phone measurement. The tuner's readout shows the real per-frame CPU time on the PC.
+Cost: see § 5.4. The tuner's readout and `--bench` show the real per-frame CPU time on the PC; the phone is not
+measured yet.
 
 ---
 
@@ -506,6 +564,7 @@ seeded range). Constants without a genome field are code constants: change them 
 | `eyeAngle` | degrees | 26–44 | wide-set eyes (cute → alien if too wide) | close-set, "focused" or cross-eyed |
 | `pupilSize` | × eye radius | 0.5–0.68 | big dark pupils, soft and young | small pupils, startled or alert |
 | `highlight` | style | CLASSIC 50%, SPARKLE 30%, TWIN 20% | | |
+| `eyeStyle` | style | always CLASSIC (not seeded yet) | | |
 | `armLength` | hole radii | 1.35–1.8 | long noodle arms, bigger gestures | stubby nubs |
 | `armThickness` | hole radii | 0.12–0.16 | chunky, toy-like | thin, insect-like |
 | `handSize` | hole radii | 0.18–0.23 | big round mitts | tiny dots |
@@ -538,7 +597,7 @@ seeded range). Constants without a genome field are code constants: change them 
 | `BodyJiggle.ACCEL_GAIN` | units/s² per m/s² | 1.2 | how much the phone's motion pushes the body |
 | `MAX_OFFSET`, `MAX_SQUASH` | units, fraction | 0.35, 0.3 | limits so the body can't fly off |
 
-### 10.4 Eyes (`Blinker.kt`, `Saccades.kt`, `CreaturePainter.kt`)
+### 10.4 Eyes (`Blinker.kt`, `Saccades.kt`, `EyePainter.kt`)
 
 | Name | Unit | Value | Effect |
 |---|---|---|---|
@@ -550,19 +609,22 @@ seeded range). Constants without a genome field are code constants: change them 
 | `MAX_CENTRE_HOLD_SEC` | s | 0.8 | eye contact limit (no leering) |
 | `MIN_JUMP` | gaze units | 0.12 | the smallest visible dart |
 | saccade amplitude by mood | gaze units | 0.1–0.35 | how far the eyes wander |
-| `HAPPY_LOWER` | 0..1 | 0.8 | lower-lid value where the eye becomes a `^` arc |
+| `HAPPY_LOWER` (`EyePainter`) | 0..1 | 0.8 | lower-lid value where the eye becomes a `^` arc |
 | doze spring ω | rad/s | 2.5 | how slowly it falls asleep |
 
-### 10.5 Hair (`DftlSolver.kt`, `HairGroom.kt`, `Creature.kt`)
+### 10.5 Hair (`DftlSolver.kt`, `HairGroom.kt`, `HairChildren.kt`, `Creature.kt`, `CreaturePainter.kt`)
 
 | Name | Unit | Value | Push it up → |
 |---|---|---|---|
-| `DEFAULT_STRANDS` | count | 240 | denser, slower (≈ 1 µs per strand per step) |
+| `GUIDES` | count | 216 (4 rings × 54) | fixed by the groom grid |
 | `DEFAULT_PARTICLES` | per strand | 5 | smoother bends, slower |
-| `RINGS` / share | fraction | 0.2, 0.47, 0.73, 0.93 / 13–40% | where hair grows across the mass |
+| `RINGS` | fraction | 0.06, 0.36, 0.66, 0.94 | where the guides sit across the mass |
+| `DEFAULT_CHILDREN` | count | 2400 | denser ball, more GPU work |
+| `CHILD_MIN_OFF` | units | −0.22 | how far under the hole edge the deepest hair starts |
+| `LEAN_DEEP` / `LEAN_OUTER` | rad | 0.75 / 0.18 | how much children cross their guides (deep / outer) |
 | `sDamp` | 0..1 | 0.9 | less swing; 0 = the old "heavy chain" FTL look |
 | `groomStiffness` | 1/s² | 70 | hair snaps back to its style faster, looks stiffer |
-| `drag` | 1/s | 3 | hair stops sooner, looks thicker or wet |
+| `drag` | 1/s | 4 | hair stops sooner, looks thicker or wet |
 | `FUR_GRAVITY_GAIN` | units/s² per m/s² | 2.2 | hair hangs more when tilted |
 | `FUR_ACCEL_GAIN` | same | 0.9 | more slosh when the phone moves |
 | `FUR_BODY_GAIN` | same | 1.2 | more follow-through when the body bounces |
@@ -572,9 +634,10 @@ seeded range). Constants without a genome field are code constants: change them 
 | `MAX_FLATTEN` | rad | 1.1 | how flat the hair lies when the mood is low |
 | `AGITATION_ACCEL` / `_HZ` | units/s², Hz | 16 / 7 | fur buzz strength and speed |
 | `REST_SPEED` | units/s | 0.012 | higher = the sim sleeps sooner (saves battery, can freeze mid-motion) |
-| `HOLE_R` | units | 1.04 | how close hair may get to the lens |
-| `STRAND_WIDTH` | units | 0.045 | line thickness |
-| `INNER_DEPTH` / `OUTER_DEPTH` | ring depth | 0.6 / 0.8 | which strands are sheen and which shape the silhouette |
+| `HOLE_MARGIN` | × hole | 1.04 | how close hair may get to the lens |
+| `STRAND_WIDTH` / `TAPER` | units / fraction | 0.042 / 0.6 | strand thickness at the root, and how much it thins to the tip |
+| `LAYER_DARKEN` | per layer | 0.5 / 0.22 / 0 | how dark deep, middle and outer hair are |
+| `LAYER_TIP_MIX` | per layer | 0.2 / 0.4 / 0.65 | how light the tips get |
 
 ### 10.6 Arms (`Arms.kt`)
 
@@ -587,6 +650,19 @@ seeded range). Constants without a genome field are code constants: change them 
 | reach limits | × reach | 0.35–0.97 | how far the arm folds or stretches |
 | `WAVE_SEC`, `RUB_SEC`, `WOBBLE_SEC` | s | 2.2, 2.4, 2.6 | how long each gesture plays |
 | wave / rub / flail frequency | Hz | 2.6 / 2.2 / 5 | gesture speed |
+| `VISIBILITY` | per pose | § 7.2 | which arms come out, for how long |
+| `EXT_OUT_K` / `EXT_OUT_DAMPING` | 1/s² / ratio | 480 / 0.42 | how fast and bouncy the pop-out is |
+| `EXT_IN_K` / `EXT_IN_DAMPING` | 1/s² / ratio | 220 / 1 | how the arm slips back in |
+
+### 10.6.1 Hole shape (`HoleShape.kt`)
+
+| Name | Unit | Value | Push it up → |
+|---|---|---|---|
+| `STIFFNESS` | 1/s² | 190 (≈ 2.2 Hz) | faster morph |
+| `DAMPING` | ratio | 0.5 | less overshoot; lower = wobblier pill |
+| `ANTICIPATION` / `_SEC` | fraction / s | 0.08 / 0.07 | a bigger or longer squeeze before the stretch |
+| `GULP` | × | 0.12 | the radius bounce when the pill collapses to a circle |
+| `TYPICAL_ISLAND_HALF_LENGTH` / `_RADIUS` | hole radii | 3 / 1.3 | default capsule (a guess until M6) |
 
 ### 10.7 Frame rate (`FrameStateMachine.kt`, `FrameState.kt`)
 
@@ -614,6 +690,9 @@ seeded range). Constants without a genome field are code constants: change them 
   yet that you could edit visually.
 - **Idle is simple.** Idle life comes from breathing (a pure sine), blinks and saccades. There is no noise layer, no
   idle-variety system and no "fidgets". The hair and arms are frozen in IDLE to save battery.
-- **The hole is a fixed circle.** The pill morph is in progress (see the top of this page).
+- **The pill is a guess.** Its size and timing aren't measured on the 15R, and the app can't detect the island yet
+  (research/04). On a pill the arms come out at its far ends, away from the face, and collapsing the pill whips the hair
+  hard (about 6.5 s to settle).
+- **Soot arms on black.** Dark arms are hard to see against the black hole and status bar.
 
 All of these are the starting points for [research/03](research/03-procedural-animation.md).

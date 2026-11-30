@@ -11,6 +11,7 @@
 | [research/02-mascot-fur-and-tiny-llms.md](research/02-mascot-fur-and-tiny-llms.md) | Mascot design system, fur rendering and simulation, small-model shortlist, OnePlus 15R runtimes, two-day build plan, 14-item phone checklist |
 | [research/03-procedural-animation.md](research/03-procedural-animation.md) | Procedural motion maths (springs, f/ζ/r second-order dynamics, easing, noise, secondary motion), the 12 principles as parameters, the circle ↔ pill morph, personality and behaviour models, working with a pro animator, tuner-as-workbench plan, ranked build plan |
 | [research/04-island-shape-detection.md](research/04-island-shape-detection.md) | Can the app tell when the system island (Fluid Cloud capsule) shows and how big it is: signal comparison, ColorOS capsule internals and motion, tiered detection plan, 15-item phone checklist |
+| [research/eyes.md](research/eyes.md) | What makes tiny eyes cute rather than creepy, and the seven prototyped eye styles compared (the pick is pending) |
 
 ## Research notes
 

@@ -74,5 +74,7 @@ committed key (`signing/liveisland.jks`, password `liveisland`) was removed but 
 
 ## Next steps
 
-Wave 1 is planned in `docs/plan-wave-1.md`: M0 foundation (toolchain, modules, Kotlin port, review fixes) → M1 core ·
-M2 render · M5 oem in parallel → M3 platform overlay → M4 brain wiring → M6 phone measurements.
+Wave 1 is planned in `docs/plan-wave-1.md` (its Status table is the source of truth). Done on branch `wave-1`: M0
+foundation, M1 core, M2 render + lab + gallery (hair-ball creature: strand-only hair, circle ↔ pill hole morph, arms
+hidden in idle, seven eye styles), the desktop tuner, M5 oem. Next: Elay picks the eye style, then M3 platform overlay
+on the phone → M4 brain wiring → M6 phone measurements. `docs/rig.md` explains the creature rig.

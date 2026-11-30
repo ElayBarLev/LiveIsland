@@ -3,6 +3,7 @@
 | File | What it is |
 |---|---|
 | [decisions.md](decisions.md) | What's decided vs proposed, plus the key facts that shape the design. **Start here.** |
+| [plan-wave-1.md](plan-wave-1.md) | Wave 1: a first version of every module, milestones M0–M6, out-of-scope list, risks |
 | [review.md](review.md) | Code review of the v1.0.3 tester: bugs, missing checks, hygiene |
 | [research/01-island-capabilities.md](research/01-island-capabilities.md) | What an app can do with the ColorOS / Android island: capability matrix, 12 ranked ideas, Live Update code next steps |
 | [research/02-mascot-fur-and-tiny-llms.md](research/02-mascot-fur-and-tiny-llms.md) | Mascot design system, fur rendering and simulation, small-model shortlist, OnePlus 15R runtimes, two-day build plan, 14-item phone checklist |

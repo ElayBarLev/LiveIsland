@@ -4,7 +4,7 @@ Android app by Elay. Today it's a **tester for Android Live Updates** on the Col
 It's becoming a **fully local procedural "little friend"**: a fluffy animated creature in an overlay by the camera hole
 that reacts on-device to screen content and phone use.
 
-Read `docs/decisions.md` first (decided vs proposed), then `docs/review.md` (known bugs).
+Read `docs/decisions.md` first (decided vs proposed), then `docs/plan-wave-1.md` (current work), then `docs/review.md` (known bugs).
 Deep research lives in `docs/research/` — check it before re-researching a platform question.
 
 ## Environment
@@ -28,8 +28,9 @@ versionCode 1 (see review #3). Uninstall once, or fix versioning.
 
 ## Stack
 
-- Gradle 9.8.2 wrapper, AGP 9.5.0 (`android.newDsl=false`, `android.builtInKotlin=false`), compileSdk/targetSdk 37, minSdk 26 (planned: 31).
+- Gradle 9.8.2 wrapper, AGP 9.5.0 (`android.newDsl=false`, `android.builtInKotlin=false`), compileSdk/targetSdk 37, minSdk 26 today (decided: 33 in wave 1).
 - **Java** today (`app/src/main/java/dev/elay/liveisland/`), plain `android.app.Activity`, views built in code, no AppCompat.
+  **Decided: Kotlin for all new code**, and the Java tester gets ported in wave 1.
 - Only dependency: `androidx.core:core:1.19.1` (NotificationCompat, ProgressStyle, MetricStyle).
 - `Island.java` posts the Live Updates. `MainActivity.java` is the tester UI.
 
@@ -59,9 +60,7 @@ versionCode 1 (see review #3). Uninstall once, or fix versioning.
 Plan: a git-ignored local keystore with credentials in `~/.gradle/gradle.properties`. `KEYSTORE_FILE`, `KEYSTORE_PASSWORD`,
 `KEY_ALIAS` and `KEY_PASSWORD` env vars already override the committed key. Switching keys needs one uninstall on the phone.
 
-## Next steps (proposed, in order)
+## Next steps
 
-1. Fix review bugs #1–#4 and add the promotion check (#5).
-2. Local scripts: `scripts/setup-emulators.sh`, `test-matrix.sh` (API 31/33/36/37), `phone.sh`, `release.sh` (optional `gh release create`).
-3. Restructure into `core` / `render` / `platform` / `oem` modules. The language for new modules isn't decided (the plan assumed Kotlin for `core`), so ask.
-4. Mascot weekend build per `docs/research/02-mascot-fur-and-tiny-llms.md` § build plan. Run its phone checklist before choosing accelerators.
+Wave 1 is planned in `docs/plan-wave-1.md`: M0 foundation (toolchain, modules, Kotlin port, review fixes) → M1 core ·
+M2 render · M5 oem in parallel → M3 platform overlay → M4 brain wiring → M6 phone measurements.

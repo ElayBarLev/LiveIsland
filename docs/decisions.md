@@ -22,18 +22,22 @@ lives in an overlay near the camera hole and reacts on-device to what's on scree
 | Dev machine | Elay's PC running **CachyOS** (Arch, fish shell), with **Claude Code** on the PC |
 | CI | **No GitHub Actions.** Build, test and release from the PC (workflow removed 30 Nov 2026) |
 | Distribution | Obtainium from GitHub Releases was used for v1.0.3. Future releases are uploaded manually from the PC |
+| Language | **Kotlin everywhere** for new modules; the Java tester is ported to Kotlin in wave 1 (30 Nov 2026) |
+| minSdk | **33**, AGSL only, no Canvas fallback renderer (30 Nov 2026) |
+| Wave 1 brain | **Rules + hand-written EN/HE quip bank**. No models in the app; llama.cpp is only benchmarked (30 Nov 2026) |
+| Wave 1 overlay host | **App overlay** (`TYPE_APPLICATION_OVERLAY`) first; accessibility host deferred to wave 2 behind the same interface (30 Nov 2026) |
+| Plan | [plan-wave-1.md](plan-wave-1.md) |
 
 ## Proposed (from research, not yet confirmed)
 
 | Topic | Proposal | Source |
 |---|---|---|
-| Module split | `core` (pure Kotlin: mood, generator, physics, brain) · `render` (AGSL + Canvas fallback) · `platform` (overlay, accessibility, UsageStats, Live Updates; plain Android only) · `oem/` (optional ColorOS/Samsung/Xiaomi adapters) | chat plan |
-| Feature checks | Check capabilities, not brands: AGSL ≥ 33, cutout ≥ 28, frame-rate votes ≥ 35, Live Updates ≥ 36, MetricStyle ≥ 37 | chat plan |
-| minSdk | 31 (Android 12, where the overlay touch rules start) | chat plan |
-| Overlay host | Accessibility overlay (can draw over the status bar / camera hole); app-overlay mode as fallback, Lagoon-style | research/01, research/02 |
+| Module split | `core` (pure Kotlin/JVM: mood, generator, physics, brain) · `render` (AGSL + Canvas fallback) · `platform` (overlay, accessibility, UsageStats, Live Updates; plain Android only) · `oem/` (optional ColorOS/Samsung/Xiaomi adapters) | chat plan |
+| Feature checks | Check capabilities, not brands: frame-rate votes ≥ 35, Live Updates ≥ 36, MetricStyle ≥ 37 (AGSL and cutout are covered by minSdk 33) | chat plan |
+| Overlay host (wave 2) | Add an accessibility overlay (can draw over the status bar / camera hole) next to the app overlay, Lagoon-style | research/01, research/02 |
 | Fur | One AGSL Paint shader (signed-distance blob + noise-feathered edge) plus 200–1,000 strands driven by 50–200 DFTL guide strands on the CPU | research/02 |
 | Battery | Frame-rate state machine: SLEEP 0 / IDLE 30 / ACTIVE 60 / TOUCH boost / HIDDEN | research/02 |
-| Brain | Rules → EmbeddingGemma (text the user allows) → hand-written EN+HE quip bank → optional tiny LLM rewrite | research/02 |
+| Brain (after wave 1) | Rules → EmbeddingGemma (text the user allows) → hand-written EN+HE quip bank → optional tiny LLM rewrite | research/02 |
 | LLM runtime | llama.cpp on CPU (official Kotlin example) first; NPU only for a vision encoder later; Gemini Nano only for in-app chat (it's foreground-only) | research/02 |
 | Model shortlist | Qwen3.5-0.8B or Granite 4.0 Nano (Apache-2.0) + LoRA; LFM2.5-230M as the faster option (non-OSI licence) | research/02 |
 | Local tooling | `scripts/setup-emulators.sh`, `test-matrix.sh` (API 31/33/36/37 emulators), `phone.sh`, `release.sh` | chat plan |

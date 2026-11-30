@@ -22,3 +22,21 @@ dependencies {
 tasks.test {
     useJUnitPlatform()
 }
+
+// A tiny CLI source set (not shipped in the library) for :core tools.
+val cli: SourceSet = sourceSets.create("cli") {
+    compileClasspath += sourceSets.main.get().output + configurations.runtimeClasspath.get()
+    runtimeClasspath += output + compileClasspath
+}
+
+// ./gradlew :core:genomeStats -Pfrom=0 -Pcount=10000
+tasks.register<JavaExec>("genomeStats") {
+    group = "liveisland"
+    description = "Prints min/max/mean of every genome parameter and palette frequencies over a seed range."
+    classpath = cli.runtimeClasspath
+    mainClass.set("dev.elay.liveisland.core.cli.GenomeStatsKt")
+    args(
+        providers.gradleProperty("from").getOrElse("0"),
+        providers.gradleProperty("count").getOrElse("10000"),
+    )
+}

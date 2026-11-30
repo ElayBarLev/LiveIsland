@@ -1,5 +1,6 @@
 package dev.elay.liveisland
 
+import dev.elay.liveisland.core.seed.EyeStyle
 import dev.elay.liveisland.core.seed.Genome
 import android.annotation.SuppressLint
 import android.app.Activity
@@ -35,6 +36,9 @@ class CreatureLabActivity : Activity() {
     private var shaderOnly = false
     private var bgIndex = 0
     private var hidden = false
+    /** Eye style override for every seed (null = the genome's own); `--es eyes owl` from the shell. */
+    private var eyeStyle: EyeStyle? = null
+    private lateinit var eyesButton: Button
 
     private val tick = object : Runnable {
         override fun run() {
@@ -46,6 +50,8 @@ class CreatureLabActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         seed = savedInstanceState?.getLong(EXTRA_SEED) ?: intent.getLongExtra(EXTRA_SEED, 1L)
+        val eyesName = savedInstanceState?.getString(EXTRA_EYES) ?: intent.getStringExtra(EXTRA_EYES)
+        eyeStyle = EyeStyle.entries.firstOrNull { it.name.equals(eyesName, ignoreCase = true) }
 
         setScrollingColumn {
             addView(text("Creature Lab", 24f))
@@ -131,7 +137,8 @@ class CreatureLabActivity : Activity() {
                 button("Jolt") { jolt() },
             )))
             eyeTestButton = button("Eye test: off") { cycleEyeTest() }
-            addView(eyeTestButton)
+            eyesButton = button("Eyes") { cycleEyeStyle() }
+            addView(row(eyesButton to 1f, eyeTestButton to 1f))
         }
         rebuild()
         // Scripted screenshots: `am start ... --ei eyeTest N` jumps to preset N.
@@ -141,6 +148,7 @@ class CreatureLabActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putLong(EXTRA_SEED, seed)
+        eyeStyle?.let { outState.putString(EXTRA_EYES, it.name) }
     }
 
     override fun onResume() {
@@ -166,7 +174,9 @@ class CreatureLabActivity : Activity() {
         seedField.setText(seed.toString())
         val mood = if (::view.isInitialized) view.creature.mood else Mood.CONTENT
         view.drawStrands = !shaderOnly
-        val c = Creature(Genome.from(seed), strandCount = strands).also {
+        val genome = Genome.from(seed).let { g -> eyeStyle?.let { g.copy(eyeStyle = it) } ?: g }
+        eyesButton.text = "Eyes: ${genome.eyeStyle.name.lowercase()}"
+        val c = Creature(genome, strandCount = strands).also {
             it.setMood(mood)
             it.setHidden(hidden)
         }
@@ -187,6 +197,13 @@ class CreatureLabActivity : Activity() {
             c.setLinearAcceleration(0f, 0f)
             view.wake()
         }, 120)
+    }
+
+    /** Next eye style, kept across seeds. */
+    private fun cycleEyeStyle() {
+        val current = eyeStyle ?: view.creature.genome.eyeStyle
+        eyeStyle = EyeStyle.entries[(current.ordinal + 1) % EyeStyle.entries.size]
+        rebuild()
     }
 
     private var eyeTest = -1
@@ -237,6 +254,7 @@ class CreatureLabActivity : Activity() {
     companion object {
         const val EXTRA_SEED = "seed"
         const val EXTRA_EYE_TEST = "eyeTest"
+        const val EXTRA_EYES = "eyes"
 
         private val EYE_TESTS: List<Pair<String, (MoodVector) -> Unit>> = listOf(
             "neutral" to { _ -> },

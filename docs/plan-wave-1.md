@@ -23,7 +23,7 @@ only** (no Canvas fallback renderer), **rules + quip bank** for the brain (no mo
 
 ```
 :core      pure Kotlin/JVM, no Android. Genome, mood, physics, frame-rate state machine, brain. Unit-tested on the PC.
-:paint     pure Kotlin/JVM. CreaturePainter (shader hair ball + hole, strands, eyes, arms) over the Gfx interface; creature.agsl.
+:paint     pure Kotlin/JVM. CreaturePainter (strand hair, arms, eyes; the hole via creature.agsl) over the Gfx interface.
 :render    Android library. AndroidGfx (Canvas + RuntimeShader), CreatureRenderer, CreatureView. Depends on :paint.
 :tuner     desktop dev tool (Skiko + Swing): the same painter on the PC, shader hot reload, headless snapshots.
 :platform  Android library. Foreground service, overlay host, signals, persistence, Live Updates. Plain Android APIs only.
@@ -61,7 +61,7 @@ skeleton and the `core` interfaces.
 |---|---|
 | `seed` | `Genome.from(seed: Long)`: own small PRNG (PCG/SplitMix) so seeds are stable across JVMs. Maps to a clamped, curated space in the spirit of research/02 § "A seed maps into a clamped, curated parameter space", in hole radii: hair ball (crown height, chin depth, width), hair (length, density, curl, frizz), eyes (size, distance and angle from the hole, pupil size, highlight style), arms (length, thickness, hand size, shoulder angle), palette, temperament. `body.Anatomy` turns it into positions. Curated palette list (mostly soot/charcoal/ash/brown, rare light coats with bead eyes) with eye-contrast checks and the light-tip rule for dark coats |
 | `mood` | `MoodVector` (gazeX/Y, per-eye openness/squint/lids, tilt, bodySquash with area preservation, breathPhase, furAgitation). One target vector per mood from the mood table. Critically damped springs blend toward the target. `Blinker` (own timer, close 60–80 ms, open 100–150 ms, mean interval from temperament). `Saccades` (rate from temperament, never a held stare: "no leering") |
-| `physics` | DFTL in flat `FloatArray`s (SoA), 240 guide strands × 5 particles rooted on four rings across the hair ball (`HairGroom`: seeded length, scatter and curl), kept out of the hole, `sDamp ≈ 0.9`. Fixed 60 Hz step with an accumulator and an interpolation alpha. Forces: gravity vector, −linear acceleration, finger velocity within radius R, spring back to the rest groom. Body centre/scale on an under-damped spring (jiggle). `body.Arms`: two tiny arms, hands on springs toward a per-mood pose (wave, rub eyes, cover eyes, flail, reach for the finger…), elbows by two-bone IK. `isAtRest()` for SLEEP |
+| `physics` | DFTL in flat `FloatArray`s (SoA), 216 guide strands × 5 particles on a grid around the hole shape (`HairGroom`: 4 depth rings × two caps and two straight sides; seeded length, scatter and curl), kept out of the hole, `sDamp ≈ 0.9`. `HairChildren`: the drawn child strands, each blending 4 guides. `body.HoleShape`: the hole as a stadium (circle or island pill) on an anticipating, overshooting spring; roots ride on it. Fixed 60 Hz step with an accumulator and an interpolation alpha. Forces: gravity vector, −linear acceleration, finger velocity within radius R, spring back to the rest groom. Body centre/scale on an under-damped spring (jiggle). `body.Arms`: two tiny arms, tucked in the hair unless a pose in `Arms.VISIBILITY` brings them out (wave, rub eyes, cover eyes, flail, reach for the finger…) for its beat; hands on springs, elbows by two-bone IK. `isAtRest()` for SLEEP |
 | `frame` | `FrameStateMachine`: SLEEP / IDLE / ACTIVE / TOUCH / HIDDEN, with transitions from rest detection, touch, mood transitions and hide reasons. Output: target fps (0 / 30 / 60 / system boost), and whether the sim and sensors should run |
 | `brain` | `Signals` (aggregates only: battery %, charging, screen on, minutes since unlock, session length, minutes per app category in the last hour, local hour, power save, hide reasons). `Rules`: signals → mood + urgency, covering the research mood table except Petted/Annoyed (those come from touch). `ReactionLimiter`: global daily budget, per-mood cooldown, dismissal doubles that trigger's cooldown, snooze 1 h / today. `QuipBank`: Tracery-lite slots, weighted by mood, no-repeat window. ~10 lines per mood in **EN and HE**, stored as a resource file in `:core` |
 | `state` | `CreatureState` (seed, current mood, limiter counters, calibration offsets) with a dependency-free text encode/decode. I/O lives in `:platform` |
@@ -76,10 +76,10 @@ state round-trip.
 
 | Task | Notes |
 |---|---|
-| `creature.agsl` | No body: a hair ball (ellipse containing the hole) whose hair grows outward from the camera hole. A streaky dark mass with fake AO toward the hole, four layers of hashed hair locks for a noise-feathered silhouette (back layers darker, lighter tips), a faint rim glow for dark coats, and the black hole disc on top (never posed). `half` colour maths. Premultiplied output. Uniforms: ball, hair genes, palette, pose, mood fluff, and 24 rim offsets from the guide strands |
-| `CreatureView` | Custom `View`. Draws one rect with the `RuntimeShader` paint, then the arms and strands via batched `canvas.drawLines`, then eyes on Canvas (eye disc, pupil and glints, lids via clip path; ^ arcs when beaming). Runs the `:core` sim with a fixed step in `onDraw` and redraws with `postInvalidateOnAnimation` only when the state machine says so. Votes frame rate with `requestedFrameRate` / category on API 35+, and with nothing on 33–34 |
+| `creature.agsl` | Only the black hole shape (a stadium: circle or island pill), antialiased, drawn last and never posed. All hair is strands (decided 30 Nov 2026), drawn by `CreaturePainter` as feathered triangle strips. Uniforms: centre, scale, hole |
+| `CreatureView` | Custom `View`. Draws the child strands as `canvas.drawVertices` triangle strips (one call per depth layer and 1024 strands), the arms with `drawLines` between the hair layers, the eyes on Canvas, then the hole with the `RuntimeShader` paint (eye disc, pupil and glints, lids via clip path; ^ arcs when beaming). Runs the `:core` sim with a fixed step in `onDraw` and redraws with `postInvalidateOnAnimation` only when the state machine says so. Votes frame rate with `requestedFrameRate` / category on API 35+, and with nothing on 33–34 |
 | Touch | Boop (tap), poke (rapid taps → Annoyed), pet (slow stroke → Petted, fur combs along the stroke), drag |
-| `:app` Creature Lab | Seed field + random button, a button for each mood, strand count (0 / 120 / 240 / 480), real-size mirrors around a 9 dp and 7 dp hole, a live fps and frame-state readout. Tune the look in the desktop tuner (docs/tuner.md) first |
+| `:app` Creature Lab | Seed field + random button, a button for each mood, hair strand count (600 / 1200 / 2400 / 3600), an Island toggle (`--ez island true`), real-size mirrors around a 9 dp and 7 dp hole, a live fps and frame-state readout. Tune the look in the desktop tuner (docs/tuner.md) first |
 | `:app` Seed Gallery | Renders seeds to bitmaps one at a time in a grid (not 200 live views). Long-press marks a reject, and rejects are exported via `adb pull` to tighten the `Genome` ranges |
 
 **Done when:** the lab shows a fluffy, blinking, breathing creature that jiggles on shake and combs under a finger, and
@@ -133,7 +133,7 @@ Run the items from research/02's phone checklist that wave 1 can answer, and rec
 |---|---|---|
 | 1 | SoC / GPU / build props | Confirms SM8845 and the ColorOS 17 build |
 | 2 | Does ColorOS honour per-View frame votes and ARR (`hasArrSupport`, SurfaceFlinger refresh while IDLE) | Whether the state machine saves panel power |
-| 3 | Frame cost at 0 / 500 / 1000 / 2000 strands (`gfxinfo`, Perfetto) | Strand budget. Canvas vs GLES |
+| 3 | Frame cost at 600 / 1200 / 2400 / 3600 child strands, round and island (`gfxinfo`, Perfetto) | Child-strand budget. Canvas vs GLES |
 | 4 | Battery per frame state over 30 min (`batterystats` or Power Profiler) | Idle fps. Whether to bake an IDLE bitmap |
 | 5 | Overlay survival overnight and after reboot, with and without exemptions | How much to lean on the Live Update fallback in wave 2 |
 | 6 | Overlay vs status bar, punch-hole and Fluid Cloud capsule collision | Placement. Whether the accessibility host is worth wave 2 |
@@ -163,7 +163,7 @@ theme (review #11) · growth/evolution and save slots.
 | ColorOS kills the service | Persist on every change, `START_STICKY`, boot restart, onboarding for exemptions. Measure in M6 #5 |
 | App overlay can't sit on the punch-hole | Expected. Sit just below the status bar. M6 #6 decides whether the accessibility host is worth it |
 | Fullscreen detection doesn't work from an overlay | Fall back to the app category. Manual "hide for 1 h" on long-press |
-| AGSL uniform-array or precision limits on Adreno | Keep the rim-offset array small (≤ 32). Move strand bending to Canvas only if needed |
+| `drawVertices` cost or quirks on Adreno (thousands of hair strips) | One call per depth layer and 1024 strands, buffers from vertex 0 (a non-zero offset crashed on the API 37 emulator). Lower `childCount` if the phone's frame time says so |
 | AGP 9 built-in Kotlin quirks | Isolated to M0. `:core` uses the standalone JVM plugin |
 | Scope creep into models | Models are only measured in wave 1 (M6 #7), never wired in |
 

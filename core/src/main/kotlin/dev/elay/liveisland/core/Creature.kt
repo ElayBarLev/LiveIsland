@@ -3,6 +3,7 @@ package dev.elay.liveisland.core
 import dev.elay.liveisland.core.body.Anatomy
 import dev.elay.liveisland.core.body.ArmPose
 import dev.elay.liveisland.core.body.Arms
+import dev.elay.liveisland.core.body.HoleShape
 import dev.elay.liveisland.core.frame.FrameState
 import dev.elay.liveisland.core.frame.FrameStateMachine
 import dev.elay.liveisland.core.mood.Blinker
@@ -29,7 +30,9 @@ import kotlin.math.sqrt
  * body pose (breathing, jiggle), the hair guide strands and the tiny arms, and advances them all in [step].
  *
  * **The creature:** no visible body. The camera hole is its body: a ball of hair grows all around the hole, two eyes
- * sit in the hair below it and two tiny arms poke out of the sides. [anatomy] says where everything is.
+ * sit in the hair below it and two tiny arms come out of the sides for expressive moments. [anatomy] says where
+ * everything is for a round hole; [hole] is the shape it wraps right now (a circle, or a pill while the system island
+ * is expanded, see [setHoleShape]).
  *
  * **Coordinates ("body space"):** origin at the camera hole centre, +x right, +y down (screen convention), unit =
  * the hole radius, so the creature scales with the calibrated cutout. The renderer maps body space to pixels.
@@ -38,7 +41,8 @@ import kotlin.math.sqrt
  * already folded in) about [BodyPose.pivotX]/[BodyPose.pivotY] (the ball centre). Apply it to the hair ball, the
  * eyes, the strands and the arms alike, but never to the hole, which can't move. [face]'s `bodySquash`/`bodyScale`
  * are informational copies of the mood springs; don't apply them a second time. Strands and arms stay in un-posed
- * body space.
+ * body space. The eyes are laid out for a round hole: draw them shifted by ([HoleShape.centerX],
+ * [HoleShape.radius] − 1) so they stay centred below a pill.
  *
  * **Moods:** [setMood] sets the brain's base mood. Touch and shakes layer short-lived moods on top (a boop is
  * HAPPY, a slow stroke PETTED, rapid pokes ANNOYED, a shake SURPRISED); [mood] is what's showing now.
@@ -47,7 +51,6 @@ import kotlin.math.sqrt
  */
 class Creature(
     val genome: Genome,
-    strandCount: Int = DEFAULT_STRANDS,
     particlesPerStrand: Int = DEFAULT_PARTICLES,
 ) {
     /** What to draw this frame: mood springs with blink and saccade overrides already applied. */
@@ -59,8 +62,14 @@ class Creature(
     /** Whole-body transform on top of the genome shape. */
     val body = BodyPose(anatomy.ballCX, anatomy.ballCY)
 
-    /** Hair guide strands in body space. Draw segment (s, i-1)→(s, i), lerping prev→current by [alpha]. */
-    val strands = StrandField(strandCount, particlesPerStrand).also { HairGroom.layout(it, genome, anatomy) }
+    /** The hole the hair wraps, animated toward [setHoleShape]'s target. */
+    val hole = HoleShape()
+
+    /**
+     * Hair guide strands in body space (particle i of strand s, lerp prev→current by [alpha]). They only shape the
+     * motion: the painter draws many more child strands blended from them (`HairChildren`).
+     */
+    val strands = StrandField(HairGroom.GUIDE_COUNT, particlesPerStrand).also { HairGroom.layout(it, genome, anatomy) }
 
     /** The tiny arms in body space: shoulder → elbow → hand, lerp prev→current by [alpha]. */
     val arms = Arms(anatomy)
@@ -95,7 +104,7 @@ class Creature(
     private val springs = CriticalSprings(MoodVector.SIZE)
     private val blinker = Blinker(rng, genome.temperament.blinkMeanSec)
     private val saccades = Saccades(rng, genome.temperament.saccadeRate)
-    private val solver = DftlSolver(strands)
+    private val solver = DftlSolver(strands, hole)
     private val jiggle = BodyJiggle(genome.temperament.stiffness, genome.temperament.damping)
     private val machine = FrameStateMachine()
     private val doze = CriticalSpring(omega = 2.5f)
@@ -137,6 +146,25 @@ class Creature(
         refreshMood()
     }
 
+    /**
+     * The shape of the black hole to wrap, in hole radii: [halfLength] = 0 is the round camera hole; > 0 is a
+     * horizontal pill (the system island's capsule) [halfLength] beyond the [radius] on each side of its centre,
+     * which sits [offsetX] right of the lens. The hole springs over (a squeeze, a stretch with a little overshoot)
+     * and the hair rides along and settles; [animate] = false jumps there.
+     */
+    fun setHoleShape(halfLength: Float, offsetX: Float = 0f, radius: Float = 1f, animate: Boolean = true) {
+        hole.setTarget(halfLength, offsetX, radius)
+        if (!animate) {
+            hole.snap()
+            arms.setAnchor(hole.centerX, hole.halfLength, hole.radius - 1f)
+            solver.layoutAtRest()
+            arms.syncPrev()
+            compose()
+            return
+        }
+        if (!hole.isAtRest()) stimulus()
+    }
+
     /** Advance by real elapsed time. Internally the physics runs at a fixed 60 Hz step. */
     fun step(dtSec: Float) {
         val state = machine.state
@@ -172,8 +200,14 @@ class Creature(
         while (accumulator >= FIXED_STEP && steps < MAX_STEPS_PER_FRAME) {
             jiggle.step(FIXED_STEP, linAccelX, linAccelY)
             if (simRuns) {
+                hole.step(FIXED_STEP)
                 configureSolver()
                 solver.step(FIXED_STEP)
+                configureArms()
+                arms.step(FIXED_STEP)
+                pokeHairForArms()
+            } else if (drowsy && arms.apply { forceHidden = true }.let { !it.isAtRest() }) {
+                // Dozing off in IDLE (no sim): the arms still slip back into the hair before it sleeps.
                 configureArms()
                 arms.step(FIXED_STEP)
             }
@@ -185,7 +219,8 @@ class Creature(
 
         compose()
 
-        val settled = solver.isAtRest() && arms.isAtRest() && jiggle.isAtRest() && springs.isSettled(target.values)
+        val settled = solver.isAtRest() && arms.isAtRest() && hole.isAtRest() && jiggle.isAtRest() &&
+            springs.isSettled(target.values)
         isAtRest = settled && (!drowsy || (!blinker.isBlinking && !saccades.isMoving && doze.position > 0.95f))
         val before = machine.state
         frameState = machine.update(dt, isAtRest)
@@ -361,6 +396,8 @@ class Creature(
     }
 
     private fun configureArms() {
+        arms.setAnchor(hole.centerX, hole.halfLength, hole.radius - 1f)
+        arms.forceHidden = machine.isDrowsy
         arms.gravityX = gravityX
         arms.gravityY = gravityY
         arms.inertialX = -linAccelX - jiggle.accelX * ARM_BODY_GAIN
@@ -376,11 +413,27 @@ class Creature(
     /** The finger is close enough to a shoulder that a hand could almost touch it. */
     private fun fingerNearArm(): Boolean {
         val r = (anatomy.upperArm + anatomy.foreArm) * 1.8f
-        return hypot(fingerX - anatomy.shoulderX, fingerY - anatomy.shoulderY) < r ||
-            hypot(fingerX + anatomy.shoulderX, fingerY - anatomy.shoulderY) < r
+        return hypot(fingerX - arms.shoulderX[0], fingerY - arms.shoulderY[0]) < r ||
+            hypot(fingerX - arms.shoulderX[1], fingerY - arms.shoulderY[1]) < r
+    }
+
+    /** An arm popping out pushes the hair over its shoulder outward, so it looks like it parts the fur. */
+    private fun pokeHairForArms() {
+        for (i in 0..1) {
+            if (!arms.poppedOut[i]) continue
+            val sx = arms.shoulderX[i]
+            val sy = arms.shoulderY[i]
+            val dx = sx - (anatomy.ballCX + hole.centerX)
+            val dy = sy - (anatomy.ballCY + hole.radius - 1f)
+            val d = hypot(dx, dy).coerceAtLeast(1e-3f)
+            solver.poke(sx, sy, ARM_POKE_RADIUS, dx / d * ARM_POKE_SPEED, dy / d * ARM_POKE_SPEED)
+        }
     }
 
     private fun compose() {
+        // The pose pivots about the ball's centre, which follows a pill's centre and grows with its radius.
+        body.pivotX = anatomy.ballCX + hole.centerX
+        body.pivotY = anatomy.ballCY + (hole.radius - 1f)
         springs.position.copyInto(face.values)
         val d = doze.position.coerceIn(0f, 1f)
         face.gazeX = (face.gazeX + saccades.x).coerceIn(-1f, 1f)
@@ -407,8 +460,8 @@ class Creature(
     }
 
     companion object {
-        /** A few hundred visible strands on four rings; DFTL cost is ~1 µs per strand per step. */
-        const val DEFAULT_STRANDS = 240
+        /** DFTL guide strands (fixed grid, see HairGroom); cost is ~1 µs per guide per step. */
+        val GUIDES = HairGroom.GUIDE_COUNT
         const val DEFAULT_PARTICLES = 5
 
         /** Physics step, seconds. */
@@ -423,6 +476,9 @@ class Creature(
         private const val FUR_ACCEL_GAIN = 0.9f
         private const val FUR_BODY_GAIN = 1.2f
         private const val ARM_BODY_GAIN = 1.5f
+        /** How hard (body units/s) and how wide an arm coming out pushes the hair aside. */
+        private const val ARM_POKE_SPEED = 2.2f
+        private const val ARM_POKE_RADIUS = 0.9f
         /** The jiggle spring's offsets, scaled to hole radii: the ball wobbles around the fixed hole. */
         private const val JIGGLE_SCALE = 1.5f
         private const val AGITATION_DECAY_SEC = 1.5f
@@ -453,7 +509,13 @@ class Creature(
  * Whole-body transform about the pivot (the hair ball's centre): posed = pivot + offset + rotate(tilt)·scale·(p − pivot).
  * Area-preserving squash: scaleX ≈ 1/√scaleY.
  */
-class BodyPose(val pivotX: Float = 0f, val pivotY: Float = 0f) {
+class BodyPose(pivotX: Float = 0f, pivotY: Float = 0f) {
+    /** The ball's centre (follows the hole's shape). */
+    var pivotX = pivotX
+        internal set
+    var pivotY = pivotY
+        internal set
+
     var offsetX = 0f
     var offsetY = 0f
     var scaleX = 1f

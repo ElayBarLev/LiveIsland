@@ -20,21 +20,21 @@ class DftlTest {
         }
     }
 
-    private fun groomed(strands: Int, per: Int, g: Genome = Genome.DEFAULT): StrandField =
-        StrandField(strands, per).also { HairGroom.layout(it, g, Anatomy(g)) }
+    private fun groomed(per: Int = 5, g: Genome = Genome.DEFAULT): StrandField =
+        StrandField(HairGroom.GUIDE_COUNT, per).also { HairGroom.layout(it, g, Anatomy(g)) }
 
     @Test
     fun groomGrowsOutwardFromTheHoleOnSeveralRings() {
         for (seed in listOf(1L, 7L, 12345L)) {
             val g = Genome.from(seed)
             val a = Anatomy(g)
-            val f = groomed(240, 5, g)
+            val f = groomed(5, g)
             DftlSolver(f)
             val rings = HashSet<Int>()
             for (s in 0 until f.strandCount) {
                 val r = f.index(s, 0)
                 val rootR = hypot(f.x[r], f.y[r])
-                assertTrue(rootR > a.hairStart - 1e-3f, "root outside the hole")
+                assertTrue(rootR > 1f + HairGroom.ROOT_GAP - 1e-3f, "root outside the hole")
                 assertTrue(a.insideBall(f.x[r], f.y[r]), "root inside the ball")
                 assertEquals(1f, hypot(f.normalX[s], f.normalY[s]), 1e-4f)
                 // Growth points away from the hole (scatter stays well under 90°).
@@ -55,7 +55,7 @@ class DftlTest {
     @Test
     fun strandsVaryInLengthAndCurl() {
         val g = Genome.DEFAULT.copy(hairCurl = 0.8f, hairFrizz = 0.8f)
-        val f = groomed(240, 5, g)
+        val f = groomed(5, g)
         val outer = (0 until f.strandCount).filter { f.depth[it] > 0.8f }
         val lens = outer.map { f.length(it) }
         assertTrue(lens.max() / lens.min() > 1.4f, "outer lengths vary: ${lens.min()}..${lens.max()}")
@@ -64,7 +64,7 @@ class DftlTest {
 
     @Test
     fun tenMinutesOfRandomForcesKeepZeroStretchAndNoNaN() {
-        val f = groomed(240, 5, Genome.from(3L))
+        val f = groomed(5, Genome.from(3L))
         val solver = DftlSolver(f)
         val rootsX = FloatArray(f.strandCount) { f.x[f.index(it, 0)] }
         val rootsY = FloatArray(f.strandCount) { f.y[f.index(it, 0)] }
@@ -105,7 +105,7 @@ class DftlTest {
 
     @Test
     fun furSettlesBackToRestAfterAShake() {
-        val f = groomed(120, 5)
+        val f = groomed()
         val solver = DftlSolver(f)
         solver.gravityY = 8.8f
         solver.inertialX = 90f
@@ -123,7 +123,7 @@ class DftlTest {
 
     @Test
     fun combingLeavesALeanThatRelaxes() {
-        val f = groomed(120, 5)
+        val f = groomed()
         val solver = DftlSolver(f)
         solver.fingerActive = true
         solver.fingerX = 2.5f

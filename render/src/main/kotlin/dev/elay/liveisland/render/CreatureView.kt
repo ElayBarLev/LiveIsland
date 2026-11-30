@@ -38,11 +38,20 @@ class CreatureView @JvmOverloads constructor(
             wake()
         }
 
-    /** False = shader-only hair. */
-    var drawStrands: Boolean
-        get() = renderer.drawStrands
+    /** Child hair strands around a round hole; set it before [creature] (it applies at the next bind). */
+    var childCount: Int
+        get() = renderer.childCount
         set(value) {
-            renderer.drawStrands = value
+            renderer.childCount = value
+            renderer.bind(creature)
+            wake()
+        }
+
+    /** Hole radii added on each side of the fitted frame, so a pill-shaped hole fits. */
+    var extraHalfWidth: Float
+        get() = renderer.extraHalfWidth
+        set(value) {
+            renderer.extraHalfWidth = value
             wake()
         }
 

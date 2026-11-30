@@ -2,22 +2,33 @@ package dev.elay.liveisland.paint
 
 import dev.elay.liveisland.core.Creature
 import dev.elay.liveisland.core.body.Anatomy
+import dev.elay.liveisland.core.physics.HairChildren
 import dev.elay.liveisland.core.seed.HighlightStyle
 import dev.elay.liveisland.core.seed.Palettes
 import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Draws one [Creature] through a [Gfx]: the shader (hair mass + the black hole), the tiny arms, the guide strands in
- * a few batched `drawLines` calls, then the eyes. This is the only creature drawing code; Android
- * (`CreatureRenderer`) and the desktop tuner both call it, so what the tuner shows is what the phone draws.
+ * Draws one [Creature] through a [Gfx]. This is the only creature drawing code; Android (`CreatureRenderer`) and the
+ * desktop tuner both call it, so what the tuner shows is what the phone draws.
+ *
+ * **All hair is strands.** The ball is [childCount] child strands ([HairChildren]: each a seeded blend of four DFTL
+ * guides, standard guide/child hair) around a round hole, plus more along a pill's sides. Each strand is a
+ * feathered triangle strip (opaque centre line, transparent edges, so it looks antialiased) with per-vertex colour:
+ * thinner, lighter and more see-through from root to tip, and darker the deeper it is rooted, so the ball reads as a
+ * dense volume with a soft, light fringe. One `drawTriangles` call per depth layer (deep → middle → outer), with a
+ * static index buffer: thousands of strands cost a few draw calls (stroked lines would cost one path per segment).
+ *
+ * Back to front: deep hair, the shoulder half of any arm that is out (so the outer hair covers where it comes out
+ * of the fur), middle and outer hair, the rest of the arms and the hands, the eyes, and last the black hole shape
+ * (the camera cutout sits on top of everything on a real phone). The shader (`creature.agsl`) only draws that hole.
  *
  * Body space is centred on the camera hole with the hole radius as unit ([Creature]); [scale] is pixels per hole
  * radius. [layout] fits the creature into a rect, [layoutHole] puts the hole at a known pixel position and size
@@ -31,25 +42,44 @@ class CreaturePainter(private val gfx: Gfx) {
     private val clip = gfx.newPath()
 
     private var creature: Creature? = null
-    private var innerLines = FloatArray(0)
-    private var outerLines = FloatArray(0)
-    private var tipLines = FloatArray(0)
+    private var children: HairChildren? = null
+    private var boundChildren = -1
+
+    /** Guide root→particle offsets for this frame, interpolated (body space), per particle. */
+    private var gdx = FloatArray(0)
+    private var gdy = FloatArray(0)
+    /** One child's points: body space, then posed px (with the Chaikin pass when magnified). */
+    private var raw = FloatArray(0)
     private var pts = FloatArray(0)
-    private val armLines = FloatArray(2 * ARM_SEGS * 4)
-    private val armRimLines = FloatArray(2 * ARM_SEGS * 4)
-    private val armUpperLines = FloatArray(2 * ARM_SEGS * 4)
+    /** Hair vertices per layer: 3 per strand point (left edge, centre, right edge). */
+    private val hairPos = Array(HairChildren.LAYERS) { FloatArray(0) }
+    private val hairCol = Array(HairChildren.LAYERS) { IntArray(0) }
+    private val hairStrands = IntArray(HairChildren.LAYERS)
+    /** Points per strand this frame, and the static index buffers for both point counts. */
+    private var hairPoints = 0
+    private var indicesPlain = ShortArray(0)
+    private var indicesSmooth = ShortArray(0)
+    /** Per layer × point along the strand: colour (RGB + alpha 0..1) and width factor, and this frame's ARGB/width. */
+    private var tableRgb = IntArray(0)
+    private var tableAlpha = FloatArray(0)
+    private var tableWidth = FloatArray(0)
+    private var frameColor = IntArray(0)
+    private var frameHalfWidth = FloatArray(0)
+    private var guideLines = FloatArray(0)
+
+    private val armInner = FloatArray(2 * ARM_SEGS * 4)
+    private val armOuter = FloatArray(2 * ARM_SEGS * 4)
+    private val armRim = FloatArray(2 * ARM_SEGS * 4)
+    private var armInnerLen = 0
+    private var armOuterLen = 0
+    private val armShown = BooleanArray(2)
+    private val armGrow = FloatArray(2)
 
     /** Body pose for this frame, applied to strand and arm points (they live in un-posed body space). */
     private var poseCos = 1f
     private var poseSin = 0f
-    private val rim = FloatArray(RIM_BUCKETS * 2)
-    private val rimCount = FloatArray(RIM_BUCKETS)
-    private val rimTmp = FloatArray(RIM_BUCKETS * 2)
     private val handPx = FloatArray(4)
 
-    private var innerColor = 0
-    private var outerColor = 0
-    private var tipColor = 0
     private var armColor = 0
     private var armRimColor = 0
     private var handGlint = 0
@@ -59,10 +89,20 @@ class CreaturePainter(private val gfx: Gfx) {
     private var closedColor = 0
     private var darkCoat = true
 
-    /** False = shader-only hair (the strands still bend the shader's silhouette). */
-    var drawStrands = true
+    /**
+     * Child strands around a round hole; a pill adds more along its sides at the same density. Takes effect at the
+     * next [bind]. The cost is linear in this (see docs/tuner.md for timings).
+     */
+    var childCount = DEFAULT_CHILDREN
 
-    /** Accumulated animation time for shader noise; advance it yourself. */
+    /** Debug: draw the DFTL guide strands as thin red lines on top. */
+    var showGuides = false
+
+    /** Child strands drawn in the last frame (round-hole children plus a pill's side children). */
+    var strandsDrawn = 0
+        private set
+
+    /** Accumulated animation time; advance it yourself (kept for shader effects, unused by the hole). */
     var timeSec = 0f
 
     // Last layout, so touch input can be mapped with the same transform.
@@ -75,52 +115,86 @@ class CreaturePainter(private val gfx: Gfx) {
     var scale = 1f
         private set
 
-    /** Prepare for [c]: sizes the strand line buffers and sets the per-genome uniforms and colours. */
+    /** Prepare for [c]: builds the child strands, sizes the line buffers, sets the per-genome colours. */
     fun bind(c: Creature) {
-        creature = c
-        val s = c.strands
-        val segs = s.strandCount * (2 * (s.perStrand - 1) + 1) * 4
-        if (pts.size != s.perStrand * 2) pts = FloatArray(s.perStrand * 2)
-        if (innerLines.size != segs) {
-            innerLines = FloatArray(segs)
-            outerLines = FloatArray(segs)
-            tipLines = FloatArray(segs)
+        val f = c.strands
+        if (creature !== c || boundChildren != childCount) {
+            val ch = HairChildren(f, c.genome, c.anatomy, childCount.coerceAtLeast(0))
+            children = ch
+            boundChildren = childCount
+            val maxPts = 2 * f.perStrand // with the Chaikin pass
+            for (layer in 0 until HairChildren.LAYERS) {
+                val verts = ch.perLayer[layer] * maxPts * 3
+                if (hairCol[layer].size != verts) {
+                    hairPos[layer] = FloatArray(verts * 2)
+                    hairCol[layer] = IntArray(verts)
+                }
+            }
+            indicesPlain = stripIndices(f.perStrand)
+            indicesSmooth = stripIndices(maxPts)
+            if (raw.size != f.perStrand * 2) raw = FloatArray(f.perStrand * 2)
+            if (pts.size != maxPts * 2) pts = FloatArray(maxPts * 2)
+            if (gdx.size != f.size) {
+                gdx = FloatArray(f.size)
+                gdy = FloatArray(f.size)
+                guideLines = FloatArray(f.strandCount * (f.perStrand - 1) * 4)
+            }
         }
+        creature = c
         setGenomeUniforms()
     }
 
     /**
-     * Pushes the per-genome uniforms of the bound creature again, e.g. after the backend rebuilt its shader
-     * (the tuner's shader hot reload). [bind] already does this.
+     * Recomputes the per-genome colours of the bound creature, e.g. after the backend rebuilt its shader (the
+     * tuner's shader hot reload). [bind] already does this.
      */
     fun setGenomeUniforms() {
         val c = creature ?: return
         val g = c.genome
-        val a = c.anatomy
         val p = g.palette
         darkCoat = Palettes.isDark(p) || luminance(p.hair) < 0.25f
-        gfx.setFloatUniform("uBall", a.ballCX, a.ballCY, a.ballRX, a.ballRY)
-        gfx.setFloatUniform("uHair", g.hairDensity, g.hairCurl, g.hairFrizz, g.hairLength)
-        gfx.setFloatUniform("uSeedOff", ((g.seed xor (g.seed ushr 29)) and 0x3ff).toFloat() * 0.731f)
-        gfx.setFloatUniform("uGlow", if (darkCoat) 1f else 0f)
-        gfx.setColorUniform("uHairColor", p.hair)
-        gfx.setColorUniform("uTipColor", p.tip)
-
-        innerColor = withAlpha(mixColor(p.hair, p.tip, 0.3f), 0.38f)
-        outerColor = withAlpha(if (darkCoat) mixColor(p.hair, p.tip, 0.12f) else mixColor(p.hair, 0xFF000000.toInt(), 0.18f), 0.95f)
-        tipColor = withAlpha(mixColor(p.hair, p.tip, 0.5f), 0.75f)
-        armColor = if (darkCoat) mixColor(p.hair, p.tip, 0.18f) else mixColor(p.hair, 0xFF000000.toInt(), 0.35f)
+        val black = 0xFF000000.toInt()
+        // Colour, alpha and width along a strand, per layer, for both point counts (plain at index 0.., Chaikin after).
+        val plain = c.strands.perStrand
+        val rows = plain + 2 * plain
+        tableRgb = IntArray(HairChildren.LAYERS * rows)
+        tableAlpha = FloatArray(HairChildren.LAYERS * rows)
+        tableWidth = FloatArray(HairChildren.LAYERS * rows)
+        frameColor = IntArray(HairChildren.LAYERS * rows)
+        frameHalfWidth = FloatArray(HairChildren.LAYERS * rows)
+        val wisp = 0.55f + 0.45f * g.hairDensity.coerceIn(0f, 1f)
+        for (layer in 0 until HairChildren.LAYERS) {
+            // Darker toward the core; the outer layer carries the palette colour and the lightest tips.
+            val base = mixColor(p.hair, black, LAYER_DARKEN[layer])
+            for (row in 0 until rows) {
+                val count = if (row < plain) plain else 2 * plain
+                val i = if (row < plain) row else row - plain
+                val t = i / (count - 1f) // 0 = root … 1 = tip
+                val k = layer * rows + row
+                tableRgb[k] = mixColor(base, p.tip, LAYER_TIP_MIX[layer] * t.pow(1.3f)) and 0x00FFFFFF
+                // Roots fade in a little (they're under other hair anyway), tips fade out; wispy coats more so.
+                val rootFade = 0.55f + 0.45f * smooth(0f, 0.2f, t)
+                val tipFade = 1f - (1f - wisp * 0.8f) * t * t
+                tableAlpha[k] = LAYER_ALPHA[layer] * rootFade * tipFade
+                tableWidth[k] = LAYER_WIDTH[layer] * (1f - TAPER * t)
+            }
+        }
+        armColor = if (darkCoat) mixColor(p.hair, p.tip, 0.18f) else mixColor(p.hair, black, 0.35f)
         armRimColor = withAlpha(p.tip, if (darkCoat) 0.55f else 0f)
         handGlint = withAlpha(p.tip, 0.35f)
-        socketColor = withAlpha(mixColor(p.hair, 0xFF000000.toInt(), 0.5f), 0.7f)
+        socketColor = withAlpha(mixColor(p.hair, black, 0.5f), 0.7f)
         whiteShade = mixColor(p.eyeWhite, p.hair, 0.22f)
         irisColor = mixColor(p.pupil, p.eyeWhite, if (Palettes.hasLightEyes(p)) 0.2f else 0.08f)
         closedColor = if (Palettes.hasLightEyes(p)) p.eyeWhite else p.pupil
     }
 
-    /** Fits the creature (any genome, any pose) into [width]×[height]; the same frame for every seed. */
-    fun layout(width: Int, height: Int) {
-        scale = min(width / FRAME_W, height / FRAME_H)
+    /**
+     * Fits the creature (any genome, any pose) into [width]×[height]; the same frame for every seed. [extraHalfWidth]
+     * (hole radii) widens the frame on both sides, e.g. by the longest pill you are about to show, so the view
+     * doesn't zoom while the hole changes shape.
+     */
+    fun layout(width: Int, height: Int, extraHalfWidth: Float = 0f) {
+        scale = min(width / (FRAME_W + 2f * extraHalfWidth), height / FRAME_H)
         centerX = width / 2f
         centerY = height / 2f - FRAME_CY * scale
     }
@@ -137,8 +211,8 @@ class CreaturePainter(private val gfx: Gfx) {
     fun toBodyY(py: Float) = (py - centerY) / scale
 
     /** [layout]s into [width]×[height] and draws the bound creature there. */
-    fun draw(width: Int, height: Int) {
-        layout(width, height)
+    fun draw(width: Int, height: Int, extraHalfWidth: Float = 0f) {
+        layout(width, height, extraHalfWidth)
         drawLaidOut(width, height)
     }
 
@@ -148,38 +222,23 @@ class CreaturePainter(private val gfx: Gfx) {
      */
     fun drawLaidOut(width: Int, height: Int) {
         val c = creature ?: return
-        val face = c.face
         val pose = c.body
-        val a = c.anatomy
+        val hole = c.hole
 
         // `body` is the final transform: core already folds mood squash/scale/tilt, jiggle and breathing into it.
         poseCos = cos(pose.tilt)
         poseSin = sin(pose.tilt)
 
-        updateRim(c)
-        gfx.setFloatUniform("uCenter", centerX, centerY)
-        gfx.setFloatUniform("uScale", scale)
-        gfx.setFloatUniform("uPose", pose.offsetX, pose.offsetY, pose.scaleX, pose.scaleY)
-        gfx.setFloatUniform("uTilt", pose.tilt)
-        gfx.setFloatUniform("uPivot", pose.pivotX, pose.pivotY)
-        gfx.setFloatUniform("uFluff", face.furLift.coerceIn(-1f, 1f))
-        gfx.setFloatUniform("uTime", timeSec)
-        gfx.setFloatUniform("uAgitation", face.furAgitation.coerceIn(0f, 1f))
-        gfx.setFloatUniform("uBreath", pose.breath)
-        gfx.setFloatUniform("uRim", rim)
-        // Only the creature's bounding box runs the shader.
-        val reach = max(a.ballRX, a.ballRY) * 1.15f + c.genome.hairLength + 1f
-        val bx = centerX + (a.ballCX + pose.offsetX) * scale
-        val by = centerY + (a.ballCY + pose.offsetY) * scale
-        val left = max(0f, bx - reach * scale)
-        val top = max(0f, by - reach * scale)
-        val right = min(width.toFloat(), bx + reach * scale)
-        val bottom = min(height.toFloat(), by + reach * scale)
-        if (right > left && bottom > top) gfx.drawShaderRect(left, top, right, bottom)
-
+        fillHair(c)
+        prepareArms(c)
         val handsOverEyes = handsNearEyes(c)
-        if (!handsOverEyes) drawArms(c)
-        if (drawStrands) drawStrandLines(c)
+
+        drawHairLayer(0)
+        if (armInnerLen > 0) gfx.drawLines(armInner, armInnerLen, armWidth(c) * ARM_UPPER_WIDTH, armColor)
+        drawHairLayer(1)
+        drawHairLayer(2)
+        if (!handsOverEyes) drawArmsOuter(c)
+        if (showGuides) drawGuides(c)
 
         val save = gfx.save()
         gfx.translate(centerX, centerY)
@@ -188,138 +247,235 @@ class CreaturePainter(private val gfx: Gfx) {
         gfx.rotate(pose.tilt * RAD_TO_DEG)
         gfx.scale(pose.scaleX, pose.scaleY)
         gfx.translate(-pose.pivotX, -pose.pivotY)
+        // The face is laid out for a round hole: keep it centred below a pill (and below a taller one).
+        gfx.translate(hole.centerX, hole.radius - 1f)
         drawEyes(c)
         gfx.restoreToCount(save)
 
-        if (handsOverEyes) drawArms(c)
+        if (handsOverEyes) drawArmsOuter(c)
+        drawHole(c, width, height)
     }
 
-    /** Strand tips vs. their groom → per-angle-bucket (radial, tangential) offsets for the shader's silhouette. */
-    private fun updateRim(c: Creature) {
-        val s = c.strands
-        val a = c.alpha
-        rim.fill(0f)
-        rimCount.fill(0f)
-        val last = s.perStrand - 1
-        for (i in 0 until s.strandCount) {
-            if (s.depth[i] < OUTER_DEPTH) continue
-            val k0 = s.index(i, 0)
-            val rx = s.x[k0]
-            val ry = s.y[k0]
-            val rl = sqrt(rx * rx + ry * ry)
-            if (rl < 1e-5f) continue
-            val nx = rx / rl
-            val ny = ry / rl
-            val kt = s.index(i, last)
-            val ox = lerp(s.prevX[kt], s.x[kt], a) - s.groomX[kt]
-            val oy = lerp(s.prevY[kt], s.y[kt], a) - s.groomY[kt]
-            val radial = ox * nx + oy * ny
-            val tangential = -ox * ny + oy * nx // + = toward increasing atan2 angle
-            var b = ((atan2(ry, rx) / TAU) * RIM_BUCKETS + 0.5f).toInt() % RIM_BUCKETS
-            if (b < 0) b += RIM_BUCKETS
-            rim[b * 2] += radial
-            rim[b * 2 + 1] += tangential
-            rimCount[b] += 1f
-        }
-        for (b in 0 until RIM_BUCKETS) {
-            val n = rimCount[b]
-            if (n > 0f) {
-                rim[b * 2] /= n
-                rim[b * 2 + 1] /= n
-            }
-        }
-        // One [1 2 1] pass around the ring so neighbouring buckets don't step.
-        for (b in 0 until RIM_BUCKETS) {
-            val l = (b + RIM_BUCKETS - 1) % RIM_BUCKETS
-            val r = (b + 1) % RIM_BUCKETS
-            for (k in 0..1) rimTmp[b * 2 + k] = 0.25f * rim[l * 2 + k] + 0.5f * rim[b * 2 + k] + 0.25f * rim[r * 2 + k]
-        }
-        rimTmp.copyInto(rim)
+    /** The black hole shape on top of everything, unposed (the camera never moves). */
+    private fun drawHole(c: Creature, width: Int, height: Int) {
+        val hole = c.hole
+        gfx.setFloatUniform("uCenter", centerX, centerY)
+        gfx.setFloatUniform("uScale", scale)
+        gfx.setFloatUniform("uHole", hole.centerX, 0f, hole.halfLength, hole.radius)
+        val pad = 2f
+        val left = max(0f, centerX + (hole.centerX - hole.halfLength - hole.radius) * scale - pad)
+        val right = min(width.toFloat(), centerX + (hole.centerX + hole.halfLength + hole.radius) * scale + pad)
+        val top = max(0f, centerY - hole.radius * scale - pad)
+        val bottom = min(height.toFloat(), centerY + hole.radius * scale + pad)
+        if (right > left && bottom > top) gfx.drawShaderRect(left, top, right, bottom)
     }
 
     /**
-     * Inner-ring strands are a faint sheen over the mass; outer-ring strands make the silhouette, dark at the root
-     * and lighter at the tip. Three batched calls.
+     * Child strands → per-layer feathered strips (posed px). Magnified, one Chaikin pass so curls are curves; at
+     * phone size (segments only a few px long) the plain polyline looks the same with half the vertices.
      */
-    private fun drawStrandLines(c: Creature) {
-        val s = c.strands
-        val a = c.alpha
-        val n = s.perStrand
-        var oi = 0
-        var oo = 0
-        var ot = 0
-        // One Chaikin pass (corner cutting, endpoints kept): 2(n−1)+1 segments per strand, so curls are curves.
-        val segs = 2 * (n - 1) + 1
-        val tipFrom = segs - segs / 3
-        for (i in 0 until s.strandCount) {
-            val inner = s.depth[i] < INNER_DEPTH
-            for (j in 0 until n) {
-                val k = s.index(i, j)
-                val bx = lerp(s.prevX[k], s.x[k], a)
-                val by = lerp(s.prevY[k], s.y[k], a)
-                pts[j * 2] = posedX(c, bx, by)
-                pts[j * 2 + 1] = posedY(c, bx, by)
-            }
-            var px = pts[0]
-            var py = pts[1]
-            for (seg in 0 until segs) {
-                val x: Float
-                val y: Float
-                if (seg == segs - 1) {
-                    x = pts[(n - 1) * 2]
-                    y = pts[(n - 1) * 2 + 1]
-                } else {
-                    val j = seg / 2
-                    val t = if (seg % 2 == 0) 0.25f else 0.75f
-                    x = lerp(pts[j * 2], pts[j * 2 + 2], t)
-                    y = lerp(pts[j * 2 + 1], pts[j * 2 + 3], t)
-                }
-                val buf: FloatArray
-                val o: Int
-                when {
-                    inner -> { buf = innerLines; o = oi; oi += 4 }
-                    seg >= tipFrom -> { buf = tipLines; o = ot; ot += 4 }
-                    else -> { buf = outerLines; o = oo; oo += 4 }
-                }
-                buf[o] = px
-                buf[o + 1] = py
-                buf[o + 2] = x
-                buf[o + 3] = y
-                px = x
-                py = y
+    private fun fillHair(c: Creature) {
+        val ch = children ?: return
+        val f = c.strands
+        val al = c.alpha
+        val n = f.perStrand
+        val px = f.prevX
+        val py = f.prevY
+        val x = f.x
+        val y = f.y
+        for (s in 0 until f.strandCount) {
+            val k0 = s * n
+            val rx = lerp(px[k0], x[k0], al)
+            val ry = lerp(py[k0], y[k0], al)
+            for (j in 1 until n) {
+                gdx[k0 + j] = lerp(px[k0 + j], x[k0 + j], al) - rx
+                gdy[k0 + j] = lerp(py[k0 + j], y[k0 + j], al) - ry
             }
         }
-        val w = (scale * STRAND_WIDTH).coerceAtLeast(1f)
-        gfx.drawLines(innerLines, oi, w * 0.8f, innerColor)
-        gfx.drawLines(outerLines, oo, w, outerColor)
-        gfx.drawLines(tipLines, ot, w * 0.7f, tipColor)
+        val chaikin = scale * c.genome.hairLength / (n - 1) >= SMOOTH_MIN_SEGMENT_PX
+        val np = if (chaikin) 2 * n else n
+        hairPoints = np
+        // This frame's colour and half-width per (layer, point): strands thinner than MIN_STRAND_PX are drawn at
+        // that width with less alpha instead (thin triangles drop pixels; the coverage stays the same).
+        val rows = n + 2 * n
+        val rowBase = if (chaikin) n else 0
+        for (layer in 0 until HairChildren.LAYERS) {
+            for (i in 0 until np) {
+                val k = layer * rows + rowBase + i
+                var w = scale * STRAND_WIDTH * tableWidth[k]
+                var a = tableAlpha[k]
+                if (w < MIN_STRAND_PX) {
+                    a *= w / MIN_STRAND_PX
+                    w = MIN_STRAND_PX
+                }
+                frameColor[k] = tableRgb[k] or ((a.coerceIn(0f, 1f) * 255f).toInt() shl 24)
+                frameHalfWidth[k] = w
+            }
+        }
+        hairStrands.fill(0)
+        val hole = c.hole
+        val last = ch.capCount + ch.activeSideCount(hole)
+        strandsDrawn = last
+        val gi = ch.guide
+        val gw = ch.weight
+        for (k in 0 until last) {
+            val rootX = hole.rootX(ch.kind[k], ch.nx[k], ch.off[k], ch.v[k])
+            val rootY = hole.rootY(ch.ny[k], ch.off[k])
+            raw[0] = posedX(c, rootX, rootY)
+            raw[1] = posedY(c, rootX, rootY)
+            val b = k * 4
+            val g0 = gi[b] * n
+            val g1 = gi[b + 1] * n
+            val g2 = gi[b + 2] * n
+            val g3 = gi[b + 3] * n
+            val w0 = gw[b]
+            val w1 = gw[b + 1]
+            val w2 = gw[b + 2]
+            val w3 = gw[b + 3]
+            // Length scale and lean folded into one 2×2: (lc −ls; ls lc) · lenScale.
+            val lc = ch.leanCos[k] * ch.lenScale[k]
+            val lsn = ch.leanSin[k] * ch.lenScale[k]
+            val lb = k * n
+            for (j in 1 until n) {
+                val ux = w0 * gdx[g0 + j] + w1 * gdx[g1 + j] + w2 * gdx[g2 + j] + w3 * gdx[g3 + j]
+                val uy = w0 * gdy[g0 + j] + w1 * gdy[g1 + j] + w2 * gdy[g2 + j] + w3 * gdy[g3 + j]
+                val dx = ux * lc - uy * lsn
+                val dy = ux * lsn + uy * lc
+                val len = sqrt(dx * dx + dy * dy)
+                val lat = if (len > 1e-5f) ch.lateral[lb + j] / len else 0f
+                val bx = rootX + dx - dy * lat
+                val by = rootY + dy + dx * lat
+                raw[j * 2] = posedX(c, bx, by)
+                raw[j * 2 + 1] = posedY(c, bx, by)
+            }
+            if (chaikin) {
+                // Corner cutting, endpoints kept: p0, then ¼ and ¾ along every segment, then the tip.
+                pts[0] = raw[0]
+                pts[1] = raw[1]
+                for (j in 0 until n - 1) {
+                    val o = 2 + j * 4
+                    pts[o] = lerp(raw[j * 2], raw[j * 2 + 2], 0.25f)
+                    pts[o + 1] = lerp(raw[j * 2 + 1], raw[j * 2 + 3], 0.25f)
+                    pts[o + 2] = lerp(raw[j * 2], raw[j * 2 + 2], 0.75f)
+                    pts[o + 3] = lerp(raw[j * 2 + 1], raw[j * 2 + 3], 0.75f)
+                }
+                pts[np * 2 - 2] = raw[n * 2 - 2]
+                pts[np * 2 - 1] = raw[n * 2 - 1]
+            } else {
+                raw.copyInto(pts, 0, 0, n * 2)
+            }
+            emitStrip(ch.layer[k], np, rows * ch.layer[k] + rowBase)
+        }
+    }
+
+    /** One strand ([pts], [np] points) → three vertices per point in [layer]'s buffers. */
+    private fun emitStrip(layer: Int, np: Int, row: Int) {
+        val pos = hairPos[layer]
+        val col = hairCol[layer]
+        var v = hairStrands[layer] * np * 3
+        for (i in 0 until np) {
+            // Direction along the strand (central difference), and its normal.
+            val a = if (i == 0) 0 else i - 1
+            val b = if (i == np - 1) np - 1 else i + 1
+            var tx = pts[b * 2] - pts[a * 2]
+            var ty = pts[b * 2 + 1] - pts[a * 2 + 1]
+            val tl = sqrt(tx * tx + ty * ty)
+            if (tl > 1e-4f) {
+                tx /= tl
+                ty /= tl
+            } else {
+                tx = 1f
+                ty = 0f
+            }
+            val hw = frameHalfWidth[row + i]
+            val cx = pts[i * 2]
+            val cy = pts[i * 2 + 1]
+            val o = v * 2
+            pos[o] = cx - ty * hw
+            pos[o + 1] = cy + tx * hw
+            pos[o + 2] = cx
+            pos[o + 3] = cy
+            pos[o + 4] = cx + ty * hw
+            pos[o + 5] = cy - tx * hw
+            val centre = frameColor[row + i]
+            val edge = centre and 0x00FFFFFF
+            col[v] = edge
+            col[v + 1] = centre
+            col[v + 2] = edge
+            v += 3
+        }
+        hairStrands[layer]++
+    }
+
+    private fun drawHairLayer(layer: Int) {
+        val np = hairPoints
+        if (np == 0) return
+        val indices = if (np == creature?.strands?.perStrand) indicesPlain else indicesSmooth
+        val perStrand = np * 3
+        var first = 0
+        val total = hairStrands[layer]
+        while (first < total) {
+            val count = min(STRIP_CHUNK, total - first)
+            gfx.drawTriangles(hairPos[layer], hairCol[layer], first * perStrand, count * perStrand, indices, count * (np - 1) * 12)
+            first += count
+        }
+    }
+
+    private fun drawGuides(c: Creature) {
+        val f = c.strands
+        val al = c.alpha
+        var o = 0
+        for (s in 0 until f.strandCount) {
+            for (j in 1 until f.perStrand) {
+                val a = f.index(s, j - 1)
+                val b = f.index(s, j)
+                val ax = lerp(f.prevX[a], f.x[a], al)
+                val ay = lerp(f.prevY[a], f.y[a], al)
+                val bx = lerp(f.prevX[b], f.x[b], al)
+                val by = lerp(f.prevY[b], f.y[b], al)
+                guideLines[o++] = posedX(c, ax, ay)
+                guideLines[o++] = posedY(c, ax, ay)
+                guideLines[o++] = posedX(c, bx, by)
+                guideLines[o++] = posedY(c, bx, by)
+            }
+        }
+        gfx.drawLines(guideLines, o, max(1f, scale * 0.02f), 0xCCFF3030.toInt())
     }
 
     private fun handsNearEyes(c: Creature): Boolean {
         val a = c.anatomy
         val arms = c.arms
+        val hole = c.hole
         val near = a.eyeRadius + a.handRadius * 1.5f
+        val eyeY = a.eyeY + hole.radius - 1f
         for (i in 0..1) {
-            val hx = lerp(arms.prevHandX[i], arms.handX[i], c.alpha)
+            if (!armShown[i]) continue
+            val hx = lerp(arms.prevHandX[i], arms.handX[i], c.alpha) - hole.centerX
             val hy = lerp(arms.prevHandY[i], arms.handY[i], c.alpha)
-            if (hypot(abs(hx) - a.eyeX, hy - a.eyeY) < near) return true
+            if (hypot(abs(hx) - a.eyeX, hy - eyeY) < near) return true
         }
         return false
     }
 
+    private fun armWidth(c: Creature) = max(c.anatomy.armThickness * scale, 1.2f)
+
     /**
-     * Each arm is a quadratic curve shoulder → hand bowing through the IK elbow, one round-capped stroke, with a
-     * round hand. Dark coats get a faint light rim around both, so they read on dark wallpapers.
+     * Each arm that is out is a quadratic curve shoulder → hand bowing through the IK elbow: the shoulder half goes
+     * into [armInner] (drawn under the outer hair), the rest into [armOuter] (on top), with a round hand. Arms grow
+     * in as they pop out ([dev.elay.liveisland.core.body.Arms.extension]).
      */
-    private fun drawArms(c: Creature) {
+    private fun prepareArms(c: Creature) {
         val arms = c.arms
-        val an = c.anatomy
         val al = c.alpha
-        var o = 0
-        var ou = 0
+        var oi = 0
+        var oo = 0
         for (i in 0..1) {
-            val sx = arms.shoulderX[i]
-            val sy = arms.shoulderY[i]
+            val ext = lerp(arms.prevExtension[i], arms.extension[i], al)
+            armShown[i] = ext > ARM_MIN_EXT
+            armGrow[i] = smooth(ARM_MIN_EXT, 0.55f, ext) * (0.85f + 0.15f * ext.coerceIn(0f, 1.3f))
+            if (!armShown[i]) continue
+            val sx = lerp(arms.prevShoulderX[i], arms.shoulderX[i], al)
+            val sy = lerp(arms.prevShoulderY[i], arms.shoulderY[i], al)
             val ex = lerp(arms.prevElbowX[i], arms.elbowX[i], al)
             val ey = lerp(arms.prevElbowY[i], arms.elbowY[i], al)
             val hx = lerp(arms.prevHandX[i], arms.handX[i], al)
@@ -336,50 +492,51 @@ class CreaturePainter(private val gfx: Gfx) {
                 val by = u * u * sy + 2f * u * t * cy + t * t * hy
                 val x = posedX(c, bx, by)
                 val y = posedY(c, bx, by)
-                armLines[o] = px
-                armLines[o + 1] = py
-                armLines[o + 2] = x
-                armLines[o + 3] = y
                 if (k <= ARM_SEGS / 2) {
-                    armUpperLines[ou++] = px
-                    armUpperLines[ou++] = py
-                    armUpperLines[ou++] = x
-                    armUpperLines[ou++] = y
-                }
-                // The rim only along the outer two thirds: the root is buried in hair.
-                if (k > ARM_SEGS / 3) {
-                    armRimLines[o] = px
-                    armRimLines[o + 1] = py
-                    armRimLines[o + 2] = x
-                    armRimLines[o + 3] = y
+                    armInner[oi++] = px
+                    armInner[oi++] = py
+                    armInner[oi++] = x
+                    armInner[oi++] = y
                 } else {
-                    armRimLines[o] = x
-                    armRimLines[o + 1] = y
-                    armRimLines[o + 2] = x
-                    armRimLines[o + 3] = y
+                    armOuter[oo] = px
+                    armOuter[oo + 1] = py
+                    armOuter[oo + 2] = x
+                    armOuter[oo + 3] = y
+                    armRim[oo] = px
+                    armRim[oo + 1] = py
+                    armRim[oo + 2] = x
+                    armRim[oo + 3] = y
+                    oo += 4
                 }
-                o += 4
                 px = x
                 py = y
             }
             handPx[i * 2] = px
             handPx[i * 2 + 1] = py
         }
-        val w = max(an.armThickness * scale, 1.2f)
-        val hr = an.handRadius * scale * c.body.scaleX
+        armInnerLen = oi
+        armOuterLen = oo
+    }
+
+    /** The outer half of each arm and the hands, on top of the hair. Dark coats get a faint light rim. */
+    private fun drawArmsOuter(c: Creature) {
+        if (armOuterLen == 0) return
+        val an = c.anatomy
+        val w = armWidth(c)
         val rimW = max(scale * 0.05f, 1f)
+        val hr = an.handRadius * scale * c.body.scaleX
         if (darkCoat) {
-            gfx.drawLines(armRimLines, o, w + 2f * rimW, armRimColor)
-            for (i in 0..1) gfx.fillCircle(handPx[i * 2], handPx[i * 2 + 1], hr + rimW, armRimColor)
+            gfx.drawLines(armRim, armOuterLen, w + 2f * rimW, armRimColor)
+            for (i in 0..1) if (armShown[i]) gfx.fillCircle(handPx[i * 2], handPx[i * 2 + 1], hr * armGrow[i] + rimW, armRimColor)
         }
-        // Tapered: the shoulder half is a bit thicker.
-        gfx.drawLines(armLines, o, w, armColor)
-        gfx.drawLines(armUpperLines, ou, w * 1.3f, armColor)
+        gfx.drawLines(armOuter, armOuterLen, w, armColor)
         for (i in 0..1) {
+            if (!armShown[i]) continue
+            val r = hr * armGrow[i]
             val hx = handPx[i * 2]
             val hy = handPx[i * 2 + 1]
-            gfx.fillCircle(hx, hy, hr, armColor)
-            gfx.fillCircle(hx - hr * 0.35f, hy - hr * 0.38f, hr * 0.3f, handGlint)
+            gfx.fillCircle(hx, hy, r, armColor)
+            gfx.fillCircle(hx - r * 0.35f, hy - r * 0.38f, r * 0.3f, handGlint)
         }
     }
 
@@ -492,11 +649,11 @@ class CreaturePainter(private val gfx: Gfx) {
     }
 
     companion object {
-        /** Uniform array length in creature.agsl; keep in sync. */
-        const val RIM_BUCKETS = 24
-
-        /** Classpath location of the body shader (in this module's resources, packaged into the APK too). */
+        /** Classpath location of the hole shader (in this module's resources, packaged into the APK too). */
         const val SHADER_RESOURCE = "/dev/elay/liveisland/paint/creature.agsl"
+
+        /** Child strands around a round hole. Dense enough to read as a volume, cheap enough for the UI thread. */
+        const val DEFAULT_CHILDREN = 2400
 
         /**
          * The body-space window [layout] fits, in hole radii: wide enough for the biggest seed with fluffed hair and
@@ -506,22 +663,59 @@ class CreaturePainter(private val gfx: Gfx) {
         const val FRAME_H = 8.0f
         const val FRAME_CY = 0.55f
 
-        /** Strands on rings below this depth are sheen on the mass; the rest make the silhouette. */
-        private const val INNER_DEPTH = 0.6f
-        /** Strands at least this deep drive the shader's silhouette. */
-        private const val OUTER_DEPTH = 0.8f
-        private const val STRAND_WIDTH = 0.045f
+        /**
+         * Strand half-width at the root in body units (× [LAYER_WIDTH]); the feathered strip is twice that wide,
+         * so it covers like a line of this width. Strands taper to 1 − [TAPER] of it at the tip.
+         */
+        private const val STRAND_WIDTH = 0.042f
+        private const val TAPER = 0.6f
+        /** Thinner strands are drawn this wide (px) with proportionally less alpha. */
+        private const val MIN_STRAND_PX = 1.1f
+        /** Smooth strands (Chaikin) only when a guide segment is at least this long on screen. */
+        private const val SMOOTH_MIN_SEGMENT_PX = 8f
+        /** Strands per drawTriangles call (keeps the vertex count under the 16-bit index limit). */
+        private const val STRIP_CHUNK = 1024
+        /** Deep hair is a bit thicker and fully opaque, so the core reads as a solid mass. */
+        private val LAYER_WIDTH = floatArrayOf(1.8f, 1.25f, 1f)
+        private val LAYER_ALPHA = floatArrayOf(1f, 0.95f, 0.92f)
+        /** How much each layer is darkened toward black (deep = darkest). */
+        private val LAYER_DARKEN = floatArrayOf(0.5f, 0.22f, 0f)
+        /** How far toward the tip colour each layer's tips go: lighter toward the outside. */
+        private val LAYER_TIP_MIX = floatArrayOf(0.2f, 0.4f, 0.65f)
+
+        /** Triangle indices for [STRIP_CHUNK] strips of [np] points (3 vertices each), 4 triangles per segment. */
+        private fun stripIndices(np: Int): ShortArray {
+            val out = ShortArray(STRIP_CHUNK * (np - 1) * 12)
+            var o = 0
+            for (s in 0 until STRIP_CHUNK) {
+                val base = s * np * 3
+                for (i in 0 until np - 1) {
+                    val l0 = base + i * 3
+                    val c0 = l0 + 1
+                    val r0 = l0 + 2
+                    val l1 = l0 + 3
+                    val c1 = l0 + 4
+                    val r1 = l0 + 5
+                    for (v in intArrayOf(l0, c0, l1, c0, c1, l1, c0, r0, c1, r0, r1, c1)) out[o++] = v.toShort()
+                }
+            }
+            return out
+        }
+
         private const val ARM_SEGS = 8
+        /** The shoulder half is a bit thicker (it tapers toward the hand). */
+        private const val ARM_UPPER_WIDTH = 1.3f
+        /** Arms tucked further than this aren't drawn at all. */
+        private const val ARM_MIN_EXT = 0.04f
         /** Lower lid above this: the eye is drawn as a ^ arc. */
         private const val HAPPY_LOWER = 0.8f
 
-        private const val TAU = (2 * PI).toFloat()
         private const val RAD_TO_DEG = (180 / PI).toFloat()
         private val SIDES = floatArrayOf(-1f, 1f)
 
         @Volatile private var source: String? = null
 
-        /** The body shader source from the classpath, read once per process. */
+        /** The shader source from the classpath, read once per process. */
         fun shaderSource(): String = source ?: readShaderResource().also { source = it }
 
         /** Reads the bundled shader every time (no cache). */
@@ -532,6 +726,11 @@ class CreaturePainter(private val gfx: Gfx) {
         }
 
         private fun lerp(a: Float, b: Float, t: Float) = a + (b - a) * t
+
+        private fun smooth(e0: Float, e1: Float, x: Float): Float {
+            val t = ((x - e0) / (e1 - e0)).coerceIn(0f, 1f)
+            return t * t * (3f - 2f * t)
+        }
 
         private fun red(c: Int) = (c shr 16) and 0xFF
         private fun green(c: Int) = (c shr 8) and 0xFF

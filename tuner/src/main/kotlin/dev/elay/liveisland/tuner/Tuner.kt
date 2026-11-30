@@ -13,13 +13,15 @@ fun main(argv: Array<String>) {
         println(USAGE)
         return
     }
-    val headless = listOf("snapshot", "montage", "moods", "closeup").firstOrNull { it in args }
+    val headless = listOf("snapshot", "montage", "moods", "closeup", "morph", "bench").firstOrNull { it in args }
     if (headless != null) {
         System.setProperty("java.awt.headless", "true")
         when (headless) {
             "snapshot" -> snapshot(args)
             "montage" -> Sheets.montage(args)
             "moods" -> Sheets.moods(args)
+            "morph" -> Sheets.morph(args)
+            "bench" -> Bench.run(args)
             else -> Sheets.closeup(args)
         }
         return
@@ -65,7 +67,10 @@ private val USAGE = """
         --time 2.5              seconds to simulate first (default 2.5)
         --size 800 | 1080x940   image size in px (default 800)
         --mood happy            any Mood (default content)
-        --strands 240           guide strands; 0 = shader-only hair
+        --children 1800         child hair strands around a round hole (a pill adds more along its sides)
+        --island                wrap a typical island capsule instead of the round hole
+        --pill 3 --pill-r 1.3 --pill-x 0   …or this pill: half-length, radius, centre offset (hole radii)
+        --guides                draw the DFTL guide strands on top (red)
         --bg black              black, grey, white, wallpaper
         --gravity 30            tilt gravity by this many degrees
         --context dark          phone context instead: light, dark or busy wallpaper, 1:1 phone px
@@ -73,6 +78,8 @@ private val USAGE = """
           --height 120          strip height in dp
         --shader path.agsl      use this shader file instead of the bundled one
       --montage out.png         16 seeds in phone context (--from 1 --count 16 --cols 4 --density 3)
-      --moods out.png           every mood of --seed N, mid-gesture (--context for 1:1 phone px, --bg grey)
+      --moods out.png           every mood of --seed N: mid-gesture, then after the beat (--context for 1:1 phone px)
       --closeup out.png         one creature magnified (--seed N --size 1000 --bg grey --mood content)
+      --morph out.png           the hole morphing circle → pill → circle over time (--seed N --size 300)
+      --bench                   CPU ms per frame (sim + painter) at several child counts
 """.trimIndent()

@@ -2,6 +2,7 @@ package dev.elay.liveisland.tuner
 
 import dev.elay.liveisland.core.Creature
 import dev.elay.liveisland.core.TouchInput
+import dev.elay.liveisland.core.body.HoleShape
 import dev.elay.liveisland.core.mood.Mood
 import dev.elay.liveisland.core.seed.Genome
 import dev.elay.liveisland.core.seed.HighlightStyle
@@ -84,8 +85,15 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null, private va
     private var paletteOverride: Palette? = null
     private var highlightOverride: HighlightStyle? = null
     private var genome = seedGenome
-    private var strands = Creature.DEFAULT_STRANDS
-    private var shaderOnly = false
+    private var children = CreaturePainter.DEFAULT_CHILDREN
+    private var showGuides = false
+    // The island: on = the hole is a pill of these dimensions (hole radii), animated by the creature.
+    private var islandOn = false
+    private var pillHalf = HoleShape.TYPICAL_ISLAND_HALF_LENGTH
+    private var pillRadius = HoleShape.TYPICAL_ISLAND_RADIUS
+    private var pillOffset = 0f
+    /** Extra half-width the main view fits (eases toward the pill's extent so the view zooms smoothly). */
+    private var fitExtra = 0f
     private lateinit var creature: Creature
     private var hidden = false
 
@@ -139,7 +147,7 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null, private va
     private val layer = SkiaLayer()
     private val cards = JPanel(CardLayout())
     private val seedField = JTextField(10)
-    private val readout = JTextArea(9, 40)
+    private val readout = JTextArea(11, 40)
     private lateinit var sideColumn: ScrollColumn
     private lateinit var sideScroll: JScrollPane
     private val status = JLabel(" ")
@@ -269,13 +277,15 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null, private va
     private fun rebuild() {
         val mood = if (::creature.isInitialized) creature.baseMood else Mood.CONTENT
         genome = currentGenome()
-        creature = Creature(genome, strandCount = strands).also {
+        creature = Creature(genome).also {
             it.setMood(mood)
             it.setHidden(hidden)
+            if (islandOn) it.setHoleShape(pillHalf, pillOffset, pillRadius, animate = false)
         }
         applyGravity()
+        painter.childCount = children
+        painter.showGuides = showGuides
         painter.bind(creature)
-        painter.drawStrands = !shaderOnly
         fingerDown = false
     }
 
@@ -294,6 +304,13 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null, private va
     private fun applyGravity() {
         creature.setGravity((STANDARD_G * sin(gravityAngle)).toFloat(), (STANDARD_G * cos(gravityAngle)).toFloat())
     }
+
+    /** Island on/off or new pill dimensions: the creature animates its hole over. */
+    private fun applyIsland() {
+        if (islandOn) creature.setHoleShape(pillHalf, pillOffset, pillRadius) else creature.setHoleShape(0f)
+    }
+
+    private fun pillExtent() = pillHalf + kotlin.math.abs(pillOffset) + (pillRadius - 1f).coerceAtLeast(0f)
 
     private fun shake() {
         shakeLeft = SHAKE_SEC
@@ -348,6 +365,8 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null, private va
             fpsWindowNs = now
         }
 
+        val wantExtra = if (islandOn) pillExtent() else 0f
+        fitExtra += (wantExtra - fitExtra) * (1f - kotlin.math.exp(-dt / FIT_EASE_SEC))
         canvas.clear(0xFF1B1D22.toInt())
         val scale = layer.contentScale
         val m = 12f * scale
@@ -395,7 +414,7 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null, private va
         canvas.clipRect(Rect.makeWH(w.toFloat(), h.toFloat()))
         background.draw(canvas, 0f, 0f, w.toFloat(), h.toFloat())
         gfx.canvas = canvas
-        painter.draw(w, h)
+        painter.draw(w, h, fitExtra)
         canvas.restoreToCount(save)
         outline.color = 0xFF3A3D45.toInt()
         canvas.drawRect(x - 0.5f, y - 0.5f, x + w + 0.5f, y + h + 0.5f, outline)
@@ -502,7 +521,7 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null, private va
         if (phoneContext) {
             painter.layoutHole(ctxHoleX - mainX, ctxHoleY - mainY, ctxHoleR)
         } else {
-            painter.layout(mainW, mainH)
+            painter.layout(mainW, mainH, fitExtra)
         }
         creature.onTouch(
             TouchInput(
@@ -612,16 +631,45 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null, private va
         }
         p.add(singleRow(moods))
 
-        p.add(section("Strands"))
-        val strandBox = JComboBox(arrayOf("0 (shader only)", "120", "${Creature.DEFAULT_STRANDS}", "480", "960"))
-        strandBox.selectedItem = "${Creature.DEFAULT_STRANDS}"
-        strandBox.addActionListener {
-            val s = strandBox.selectedItem as String
-            shaderOnly = s.startsWith("0")
-            strands = if (shaderOnly) Creature.DEFAULT_STRANDS else s.toInt()
-            rebuild()
+        p.add(section("Hair"))
+        val childBox = JComboBox(CHILD_COUNTS.map { it.toString() }.toTypedArray()).apply {
+            isEditable = true
+            selectedItem = children.toString()
+            toolTipText = "Child strands around a round hole (a pill adds more along its sides)"
+            addActionListener {
+                (selectedItem as? String)?.trim()?.toIntOrNull()?.takeIf { it in 0..20000 }?.let {
+                    children = it
+                    painter.childCount = it
+                    painter.bind(creature)
+                }
+            }
         }
-        p.add(flow(strandBox))
+        val guidesBox = JCheckBox("Show guides").apply {
+            toolTipText = "Draw the ${Creature.GUIDES} DFTL guide strands on top (red)"
+            addActionListener {
+                showGuides = isSelected
+                painter.showGuides = showGuides
+            }
+        }
+        p.add(flow(JLabel("Child strands"), childBox, guidesBox))
+        p.add(note("All hair is strands: ${Creature.GUIDES} simulated guides, and each drawn child strand blends four of them. The readout shows the CPU cost."))
+
+        p.add(section("Island (hole shape)"))
+        val islandBox = JCheckBox("Island on").apply {
+            toolTipText = "Animate between the round hole and the pill below (the system island's capsule)"
+            addActionListener {
+                islandOn = isSelected
+                applyIsland()
+            }
+        }
+        p.add(flow(islandBox))
+        p.add(pillSlider("half-length", 0f, 6f, pillHalf) { pillHalf = it })
+        p.add(pillSlider("radius", 0.8f, 2.2f, pillRadius) { pillRadius = it })
+        p.add(pillSlider("offset x", -4f, 4f, pillOffset) { pillOffset = it })
+        p.add(note(
+            "Hole radii. Default: a guessed capsule ${"%.1f".format(Locale.ROOT, 2 * (pillHalf + pillRadius) / 2f)}× the hole's " +
+                "diameter wide (real ones look like 3–6×; measure on the phone). Slider changes animate while the island is on.",
+        ))
 
         p.add(section("View"))
         val bgBox = JComboBox(Background.entries.map { it.label }.toTypedArray())
@@ -713,6 +761,22 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null, private va
 
         syncControls()
         return p
+    }
+
+    private fun pillSlider(label: String, min: Float, max: Float, value: Float, set: (Float) -> Unit): JComponent {
+        val steps = 200
+        val shown = JLabel("%.2f".format(Locale.ROOT, value)).apply { preferredSize = Dimension(48, preferredSize.height) }
+        val slider = JSlider(0, steps, Math.round((value - min) / (max - min) * steps)).apply {
+            preferredSize = Dimension(90, preferredSize.height)
+            minimumSize = Dimension(40, preferredSize.height)
+            addChangeListener {
+                val v = min + (max - min) * this.value / steps
+                shown.text = "%.2f".format(Locale.ROOT, v)
+                set(v)
+                if (islandOn) applyIsland()
+            }
+        }
+        return gridRow(JLabel(label).apply { preferredSize = Dimension(88, preferredSize.height) }, slider, shown)
     }
 
     private fun applySeedField() {
@@ -838,10 +902,13 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null, private va
             append("gravity %+.0f°  shake %s\n".format(Locale.ROOT, Math.toDegrees(gravityAngle), if (shakeLeft > 0f) "on" else "—"))
             append("eyes L %.2f R %.2f  gaze %+.2f %+.2f  lower %.2f  lid %+.2f\n".format(
                 Locale.ROOT, f.leftOpen, f.rightOpen, f.gazeX, f.gazeY, f.lowerLid, f.lidAngle))
-            append("body sx %.3f sy %.3f tilt %+.3f  hair lift %+.2f agit %.2f  arms ${c.arms.pose}\n".format(
+            append("body sx %.3f sy %.3f tilt %+.3f  hair lift %+.2f agit %.2f\n".format(
                 Locale.ROOT, c.body.scaleX, c.body.scaleY, c.body.tilt, f.furLift, f.furAgitation))
+            append("arms ${c.arms.pose}  out L %.2f R %.2f   hole L %.2f r %.2f x %+.2f%s  strands ${painter.strandsDrawn}\n".format(
+                Locale.ROOT, c.arms.extension[0], c.arms.extension[1], c.hole.halfLength, c.hole.radius, c.hole.centerX,
+                if (c.hole.isAtRest()) "" else " (moving)"))
             val g = c.genome
-            append("seed=${g.seed} palette=${g.palette.name} highlight=${g.highlight}  step %.3f ms  paint %.2f ms (CPU)\n".format(Locale.ROOT, stepMs, drawMs))
+            append("seed=${g.seed} palette=${g.palette.name} highlight=${g.highlight}  step %.3f ms  paint+raster %.2f ms (CPU)\n".format(Locale.ROOT, stepMs, drawMs))
             append("crown=%.2f chin=%.2f width=%.2f hair=%.2f dens=%.2f curl=%.2f frizz=%.2f\n".format(
                 Locale.ROOT, g.crownHeight, g.chinDepth, g.ballWidth, g.hairLength, g.hairDensity, g.hairCurl, g.hairFrizz))
             append("eye=%.2f dist=%.2f angle=%.0f pupil=%.2f arm=%.2f/%.3f hand=%.2f at %.0f°".format(
@@ -1014,6 +1081,8 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null, private va
         const val SLIDER_STEPS = 1000
         /** Side panel width, px (it scrolls vertically; rows wrap to this width). */
         const val SIDE_WIDTH = 460
+        val CHILD_COUNTS = listOf(600, 1200, CreaturePainter.DEFAULT_CHILDREN, 2400, 3600)
+        const val FIT_EASE_SEC = 0.35f
         const val GALLERY_COLUMNS = 4
         const val GALLERY_ROWS = 3
         const val GALLERY_PAGE = GALLERY_COLUMNS * GALLERY_ROWS

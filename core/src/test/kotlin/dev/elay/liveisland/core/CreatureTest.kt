@@ -1,6 +1,11 @@
 package dev.elay.liveisland.core
 
+import dev.elay.liveisland.core.body.ArmPose
+import dev.elay.liveisland.core.body.Arms
+import dev.elay.liveisland.core.body.ArmsOut
+import dev.elay.liveisland.core.body.HoleShape
 import dev.elay.liveisland.core.frame.FrameState
+import dev.elay.liveisland.core.physics.HairGroom
 import dev.elay.liveisland.core.mood.Mood
 import dev.elay.liveisland.core.seed.Genome
 import dev.elay.liveisland.core.seed.SplitMix64
@@ -105,7 +110,7 @@ class CreatureTest {
             val r = f.index(s, 0)
             assertEquals(rootX[s], f.x[r])
             assertEquals(rootY[s], f.y[r])
-            assertTrue(hypot(f.x[r], f.y[r]) > 1.1f, "root outside the hole")
+            assertTrue(hypot(f.x[r], f.y[r]) > 1f + HairGroom.ROOT_GAP - 1e-3f, "root outside the hole")
             assertTrue(c.anatomy.insideBall(f.x[r], f.y[r]), "root inside the hair ball")
             for (i in 1 until f.perStrand) {
                 val a = f.index(s, i - 1)
@@ -297,6 +302,120 @@ class CreatureTest {
         assertTrue(c.face.bodyScale < 0.97f, "hungry shrinks")
         assertTrue(c.face.furLift < -0.4f, "fur goes flat")
         assertNotEquals(FrameState.TOUCH, c.frameState)
+    }
+
+    @Test
+    fun armsStayTuckedInIdleAndComeOutOnlyForTheirBeat() {
+        val c = Creature(Genome.DEFAULT)
+        c.run(3f)
+        assertEquals(0f, c.arms.extension[0], "content: tucked")
+        assertEquals(0f, c.arms.extension[1])
+        // Moods whose pose shows no arms never bring them out.
+        for (m in Mood.entries) {
+            if (Arms.VISIBILITY.getValue(Arms.poseFor(m)).out != ArmsOut.NONE) continue
+            c.setMood(m)
+            var most = 0f
+            repeat(120) {
+                c.step(frame)
+                most = maxOf(most, c.arms.extension[0], c.arms.extension[1])
+            }
+            assertEquals(0f, most, "$m keeps the arms in")
+        }
+        // Happy: both pop out quickly (with a little overshoot), then slip back in after the wave.
+        c.setMood(Mood.CONTENT)
+        c.run(2f)
+        c.setMood(Mood.HAPPY)
+        var peak = 0f
+        repeat(18) {
+            c.step(frame)
+            peak = maxOf(peak, c.arms.extension[1])
+        }
+        assertTrue(c.arms.extension[0] > 0.8f && c.arms.extension[1] > 0.8f, "out within 0.3 s")
+        c.run(0.5f)
+        repeat(30) {
+            c.step(frame)
+            peak = maxOf(peak, c.arms.extension[1])
+        }
+        assertTrue(peak > 1.02f, "pops out with an overshoot ($peak)")
+        c.run(3.5f)
+        assertEquals(0f, c.arms.extension[0], "back in the hair after the wave")
+        assertEquals(0f, c.arms.extension[1])
+        // Curious reaches with one hand only.
+        c.setMood(Mood.CURIOUS)
+        c.run(0.6f)
+        assertTrue((c.arms.extension[0] > 0.5f) != (c.arms.extension[1] > 0.5f), "one hand reaches")
+    }
+
+    @Test
+    fun theVisibilityTableCoversEveryPose() {
+        for (p in ArmPose.entries) assertTrue(p in Arms.VISIBILITY, "$p")
+        assertEquals(ArmsOut.NONE, Arms.VISIBILITY.getValue(Arms.poseFor(Mood.CONTENT)).out)
+    }
+
+    @Test
+    fun dozingTucksTheArms() {
+        val c = Creature(Genome.DEFAULT)
+        c.sleepAfterIdleSec = 1f
+        c.setMood(Mood.PETTED) // arms out "while it lasts"
+        c.run(1f)
+        assertTrue(c.arms.extension[0] > 0.5f)
+        var t = 0f
+        while (c.frameState != FrameState.SLEEP && t < 30f) {
+            c.step(frame)
+            t += frame
+        }
+        assertEquals(FrameState.SLEEP, c.frameState)
+        assertEquals(0f, c.arms.extension[0], "asleep with its arms in")
+    }
+
+    @Test
+    fun hairWrapsAPillAndGlidesBack() {
+        val c = Creature(Genome.from(5L))
+        c.run(1f)
+        c.setHoleShape(3f, 0.5f, 1.3f)
+        assertEquals(FrameState.ACTIVE, c.frameState)
+        var maxHalf = 0f
+        var t = 0f
+        while (!c.hole.isAtRest() && t < 5f) {
+            c.step(frame)
+            t += frame
+            maxHalf = maxOf(maxHalf, c.hole.halfLength)
+            c.assertFinite()
+        }
+        assertTrue(t < 2.5f, "the hole settles ($t s)")
+        assertTrue(maxHalf > 3.05f, "overshoots a little ($maxHalf)")
+        c.run(3f)
+        val f = c.strands
+        for (s in 0 until f.strandCount) {
+            val r = f.index(s, 0)
+            assertTrue(c.hole.signedDistance(f.x[r], f.y[r]) > HairGroom.ROOT_GAP - 1e-3f, "roots on the pill's outside")
+            for (i in 1 until f.perStrand) {
+                val k = f.index(s, i)
+                assertTrue(c.hole.signedDistance(f.x[k], f.y[k]) > -1e-3f, "no hair inside the pill")
+            }
+        }
+        // The shoulders and face moved with it.
+        assertEquals(0.5f + c.anatomy.shoulderX + 3f, c.arms.shoulderX[1], 1e-3f)
+        assertEquals(0.5f + c.anatomy.ballCX, c.body.pivotX, 1e-3f)
+        // Back to the round hole, settled and idle again.
+        c.setHoleShape(0f)
+        c.run(8f)
+        assertTrue(c.hole.isAtRest())
+        assertEquals(0f, c.hole.halfLength)
+        assertEquals(FrameState.IDLE, c.frameState)
+    }
+
+    @Test
+    fun snappingTheHoleLaysTheHairOutAtRest() {
+        val c = Creature(Genome.DEFAULT)
+        c.setHoleShape(HoleShape.TYPICAL_ISLAND_HALF_LENGTH, 0f, HoleShape.TYPICAL_ISLAND_RADIUS, animate = false)
+        assertEquals(HoleShape.TYPICAL_ISLAND_HALF_LENGTH, c.hole.halfLength)
+        val f = c.strands
+        for (s in 0 until f.strandCount) {
+            val r = f.index(s, 0)
+            assertEquals(f.rootOff[s], c.hole.signedDistance(f.x[r], f.y[r]), 1e-3f, "root on the pill")
+            assertEquals(f.x[r], f.prevX[r], "no interpolation jump")
+        }
     }
 
     @Test

@@ -36,6 +36,14 @@ interface Gfx {
 
     /** Separate segments: [count] floats from [points], 4 per segment (x0, y0, x1, y1), like `Canvas.drawLines`. */
     fun drawLines(points: FloatArray, count: Int, width: Float, argb: Int)
+    /**
+     * Gouraud-shaded triangles, like `Canvas.drawVertices(VertexMode.TRIANGLES, …)` with an opaque white paint and
+     * MODULATE: [vertexCount] vertices starting at vertex [firstVertex] (x, y pairs in [positions] and 0xAARRGGBB
+     * unpremultiplied in [colors]), joined by the first [indexCount] [indices], which count from [firstVertex].
+     * Not antialiased: soften edges with transparent edge vertices. [vertexCount] ≤ 65 536.
+     */
+    fun drawTriangles(positions: FloatArray, colors: IntArray, firstVertex: Int, vertexCount: Int, indices: ShortArray, indexCount: Int)
+
     fun fillOval(left: Float, top: Float, right: Float, bottom: Float, argb: Int)
     fun fillCircle(cx: Float, cy: Float, radius: Float, argb: Int)
     fun fillRoundRect(left: Float, top: Float, right: Float, bottom: Float, rx: Float, ry: Float, argb: Int)

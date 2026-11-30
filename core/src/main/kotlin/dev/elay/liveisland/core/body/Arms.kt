@@ -9,7 +9,10 @@ import kotlin.math.hypot
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-/** What the tiny arms are doing. One per [Mood] (see [Arms.poseFor]); touch can override it with [REACH_FINGER]. */
+/**
+ * What the tiny arms are doing. One per [Mood] (see [Arms.poseFor]); touch can override it with [REACH_FINGER].
+ * Most poses keep the arms tucked inside the hair: see [Arms.VISIBILITY] for which ones bring them out, and for how long.
+ */
 enum class ArmPose {
     /** Content: hanging loosely at the sides. */
     REST,
@@ -35,10 +38,31 @@ enum class ArmPose {
     REACH_FINGER,
 }
 
+/** Which arm(s) a pose brings out of the hair. */
+enum class ArmsOut {
+    /** Both stay tucked inside the hair. */
+    NONE,
+    /** Both come out. */
+    BOTH,
+    /** Only the arm doing the gesture (the reaching hand, the eye-rubbing hand). */
+    ACTIVE,
+}
+
+/** A pose's arm visibility: which arms come out and for how many seconds after the pose starts (∞ = while it lasts). */
+class ArmShow(val out: ArmsOut, val seconds: Float)
+
 /**
- * Two tiny arms, each a shoulder pinned inside the hair, a hand on an under-damped spring toward its pose target,
- * and an elbow solved by two-bone IK (bending outward, away from the ball). Gravity makes the hands sag, the phone's
+ * Two tiny arms, each a shoulder inside the hair, a hand on an under-damped spring toward its pose target, and an
+ * elbow solved by two-bone IK (bending outward, away from the ball). Gravity makes the hands sag, the phone's
  * acceleration makes them lag, and pose changes swing them over with a little overshoot.
+ *
+ * **Hidden in idle.** The arms live tucked inside the hair and only come out for expressive moments
+ * ([VISIBILITY]): each arm has an [extension] (0 = tucked, 1 = out) on a quick, slightly bouncy spring, so a hand
+ * pops out through the fur, does its beat, and slips back in. The painter draws the shoulder half under the outer
+ * hair, so the arm looks like it comes out of the fur.
+ *
+ * The shoulders follow the hole's shape ([setAnchor]): on a pill they sit further apart and the face moves with the
+ * pill's centre.
  *
  * Index 0 is the screen-left arm, 1 the right. Body space, un-posed (the painter applies the body pose like it does
  * for the strands). [step] runs at the creature's fixed physics step and allocates nothing.
@@ -46,6 +70,18 @@ enum class ArmPose {
 class Arms(private val a: Anatomy, stiffness: Float = 260f, dampingRatio: Float = 0.55f) {
     val shoulderX = floatArrayOf(-a.shoulderX, a.shoulderX)
     val shoulderY = floatArrayOf(a.shoulderY, a.shoulderY)
+    val prevShoulderX = shoulderX.copyOf()
+    val prevShoulderY = shoulderY.copyOf()
+
+    /** 0 = tucked inside the hair … 1 = out (overshoots a little when it pops out). Per arm. */
+    val extension = FloatArray(2)
+    val prevExtension = FloatArray(2)
+
+    /** Keeps both arms tucked whatever the pose (dozing off, asleep). */
+    var forceHidden = false
+
+    /** Set for one step when an arm starts coming out, so the hair can be pushed aside. */
+    val poppedOut = BooleanArray(2)
     val handX = FloatArray(2)
     val handY = FloatArray(2)
     val elbowX = FloatArray(2)
@@ -83,16 +119,24 @@ class Arms(private val a: Anatomy, stiffness: Float = 260f, dampingRatio: Float 
     private var reachSide = 1
     private val restOutX: Float
     private val restOutY: Float
+    private val extV = FloatArray(2)
+    private val wasOut = BooleanArray(2)
+
+    // Hole-shape anchor: the face centre x, how far each shoulder moved out, and how far everything moved down.
+    private var anchorX = 0f
+    private var spread = 0f
+    private var drop = 0f
 
     init {
-        // Rest direction: the shoulder's angle from straight down, minus 26°, at 88% of the reach.
+        // Rest direction (the pose the others blend from): the shoulder's angle from straight down, minus 26°, at 88%
+        // of the reach.
         val ang = kotlin.math.atan2(a.shoulderX - a.ballCX, a.shoulderY - a.ballCY) - 0.45f
         restOutX = 0.88f * sin(ang)
         restOutY = 0.88f * cos(ang)
         for (i in 0..1) {
-            target(i)
-            handX[i] = tx[i]
-            handY[i] = ty[i]
+            // Start tucked in the hair.
+            handX[i] = shoulderX[i] + (anchorX - shoulderX[i]) * TUCK
+            handY[i] = shoulderY[i] + (a.ballCY - shoulderY[i]) * TUCK
             solveElbow(i)
         }
         syncPrev()
@@ -112,6 +156,40 @@ class Arms(private val a: Anatomy, stiffness: Float = 260f, dampingRatio: Float 
         handY.copyInto(prevHandY)
         elbowX.copyInto(prevElbowX)
         elbowY.copyInto(prevElbowY)
+        shoulderX.copyInto(prevShoulderX)
+        shoulderY.copyInto(prevShoulderY)
+        extension.copyInto(prevExtension)
+    }
+
+    /**
+     * Follow the hole shape: [centerX] is the face's centre x, [spreadX] how far each shoulder moves outward
+     * (the pill's half-length), [dropY] how far everything moves down (the pill's radius − 1).
+     */
+    fun setAnchor(centerX: Float, spreadX: Float, dropY: Float) {
+        anchorX = centerX
+        spread = spreadX
+        drop = dropY
+        shoulderX[0] = centerX - a.shoulderX - spreadX
+        shoulderX[1] = centerX + a.shoulderX + spreadX
+        shoulderY[0] = a.shoulderY + dropY
+        shoulderY[1] = a.shoulderY + dropY
+    }
+
+    /** Whether arm [i] should be out of the hair right now, per [VISIBILITY]. */
+    fun wantsOut(i: Int): Boolean {
+        if (forceHidden) return false
+        val show = VISIBILITY.getValue(pose)
+        if (poseTime >= show.seconds) return false
+        return when (show.out) {
+            ArmsOut.NONE -> false
+            ArmsOut.BOTH -> true
+            ArmsOut.ACTIVE -> i == activeSide()
+        }
+    }
+
+    private fun activeSide(): Int = when (pose) {
+        ArmPose.REACH, ArmPose.REACH_FINGER -> reachSide
+        else -> 1 // RUB_EYES rubs with the right hand
     }
 
     fun step(h: Float) {
@@ -119,7 +197,30 @@ class Arms(private val a: Anatomy, stiffness: Float = 260f, dampingRatio: Float 
         poseTime += h
         if (poseTime > 1000f) poseTime = 100f
         for (i in 0..1) {
+            // Out / in: a quick bouncy pop out, a softer slide back in.
+            val out = wantsOut(i)
+            poppedOut[i] = out && !wasOut[i]
+            wasOut[i] = out
+            val goal = if (out) 1f else 0f
+            val ke = if (out) EXT_OUT_K else EXT_IN_K
+            val ce = 2f * (if (out) EXT_OUT_DAMPING else EXT_IN_DAMPING) * sqrt(ke)
+            extV[i] += (ke * (goal - extension[i]) - ce * extV[i]) * h
+            extension[i] += extV[i] * h
+            if (extension[i] < 0f) {
+                extension[i] = 0f
+                if (extV[i] < 0f) extV[i] = 0f
+            }
+            if (!out && extension[i] < EXT_EPS && abs(extV[i]) < EXT_V_EPS) {
+                extension[i] = 0f
+                extV[i] = 0f
+            }
             target(i)
+            // Tucked: the hand curls in just inside the shoulder, under the outer hair.
+            val tuckX = shoulderX[i] + (anchorX - shoulderX[i]) * TUCK
+            val tuckY = shoulderY[i] + (a.ballCY + drop - shoulderY[i]) * TUCK
+            val e = extension[i]
+            tx[i] = tuckX + (tx[i] - tuckX) * e
+            ty[i] = tuckY + (ty[i] - tuckY) * e
             val ax = k * (tx[i] - handX[i]) - c * vx[i] + gravityX * SAG + inertialX * LAG
             val ay = k * (ty[i] - handY[i]) - c * vy[i] + gravityY * SAG + inertialY * LAG
             vx[i] += ax * h
@@ -137,21 +238,33 @@ class Arms(private val a: Anatomy, stiffness: Float = 260f, dampingRatio: Float 
                 val s = if (d < 1e-5f) 0f else want / d
                 handX[i] = shoulderX[i] + (if (d < 1e-5f) 0f else dx * s)
                 handY[i] = shoulderY[i] + (if (d < 1e-5f) want else dy * s)
+                // Drop the velocity into the limit, or a spring pulling past it would never come to rest.
+                if (d >= 1e-5f) {
+                    val ux = dx / d
+                    val uy = dy / d
+                    val vr = vx[i] * ux + vy[i] * uy
+                    if ((d > maxD && vr > 0f) || (d < minD && vr < 0f)) {
+                        vx[i] -= vr * ux
+                        vy[i] -= vr * uy
+                    }
+                }
             }
             solveElbow(i)
         }
     }
 
-    /** Hands still, on target, and no animation running. */
+    /** Hands still, on target, arms fully in or out, and no animation running. */
     fun isAtRest(): Boolean {
         if (animating()) return false
         for (i in 0..1) {
             if (abs(vx[i]) > REST_V || abs(vy[i]) > REST_V) return false
+            if (abs(extV[i]) > EXT_V_EPS) return false
+            if (wantsOut(i) != (extension[i] > 0.5f)) return false
         }
         return true
     }
 
-    private fun animating(): Boolean = when (pose) {
+    private fun animating(): Boolean = (poseTime < VISIBILITY.getValue(pose).seconds && VISIBILITY.getValue(pose).seconds.isFinite()) || when (pose) {
         ArmPose.WAVE -> poseTime < WAVE_SEC + 1f
         ArmPose.RUB_EYES -> poseTime < RUB_SEC + 1f
         ArmPose.FLAIL -> poseTime < 2.5f
@@ -188,8 +301,8 @@ class Arms(private val a: Anatomy, stiffness: Float = 260f, dampingRatio: Float 
                 val back = smooth(RUB_SEC, RUB_SEC + 0.8f, t)
                 if (i == 1) {
                     val ph = TAU * 2.2f * t
-                    val ex = a.eyeX - 0.08f + 0.09f * cos(ph)
-                    val ey = a.eyeY + 0.3f * a.eyeRadius + 0.07f * sin(ph)
+                    val ex = anchorX + a.eyeX - 0.08f + 0.09f * cos(ph)
+                    val ey = drop + a.eyeY + 0.3f * a.eyeRadius + 0.07f * sin(ph)
                     x = mix(ex, sx + l * 0.12f, back)
                     y = mix(ey, sy + l * 0.85f, back)
                 } else {
@@ -215,8 +328,8 @@ class Arms(private val a: Anatomy, stiffness: Float = 260f, dampingRatio: Float 
                 y = sy + l * 0.95f
             }
             ArmPose.COVER_EYES -> {
-                x = side * (a.eyeX - 0.05f)
-                y = a.eyeY + 0.38f * a.eyeRadius
+                x = anchorX + side * (a.eyeX - 0.05f)
+                y = drop + a.eyeY + 0.38f * a.eyeRadius
             }
             ArmPose.HUFF -> {
                 val beat = abs(sin(TAU * 1.6f * t)) * (1f - smooth(0.6f, 1.2f, t))
@@ -230,8 +343,8 @@ class Arms(private val a: Anatomy, stiffness: Float = 260f, dampingRatio: Float 
                 y = sy + l * 0.9f * sin(ang)
             }
             ArmPose.CHEEKS -> {
-                x = side * (a.eyeX + a.eyeRadius * 0.75f)
-                y = a.eyeY + a.eyeRadius * 0.95f
+                x = anchorX + side * (a.eyeX + a.eyeRadius * 0.75f)
+                y = drop + a.eyeY + a.eyeRadius * 0.95f
             }
             ArmPose.REACH_FINGER -> if (i == reachSide) {
                 x = fingerX
@@ -278,6 +391,50 @@ class Arms(private val a: Anatomy, stiffness: Float = 260f, dampingRatio: Float 
         private const val RUB_SEC = 2.4f
         private const val WOBBLE_SEC = 2.6f
         private const val TAU = (2 * PI).toFloat()
+        private const val INF = Float.POSITIVE_INFINITY
+
+        /**
+         * **Which poses show the arms.** Everything else keeps them tucked in the hair: content (REST), hungry
+         * (DROOP), the sleepy creature once it has rubbed its eyes, and anything while dozing or asleep
+         * ([forceHidden]). A beat's arms come out as the pose starts and slip back in after `seconds`.
+         *
+         * | pose (mood)               | arms out | for            |
+         * |---------------------------|----------|----------------|
+         * | REST (content)            | none     | —              |
+         * | WAVE (happy)              | both     | the wave       |
+         * | RUB_EYES (sleepy)         | rubbing  | the rub        |
+         * | REACH (curious)           | reaching | a short reach  |
+         * | WOBBLE (dizzy)            | both     | the wobble     |
+         * | DROOP (hungry)            | none     | —              |
+         * | COVER_EYES (worried)      | both     | a few seconds  |
+         * | HUFF (annoyed)            | both     | the huffs      |
+         * | FLAIL (surprised)         | both     | the flail      |
+         * | CHEEKS (petted)           | both     | while petted   |
+         * | REACH_FINGER (touch)      | reaching | while touching |
+         */
+        val VISIBILITY: Map<ArmPose, ArmShow> = java.util.EnumMap<ArmPose, ArmShow>(ArmPose::class.java).apply {
+            put(ArmPose.REST, ArmShow(ArmsOut.NONE, 0f))
+            put(ArmPose.WAVE, ArmShow(ArmsOut.BOTH, WAVE_SEC))
+            put(ArmPose.RUB_EYES, ArmShow(ArmsOut.ACTIVE, RUB_SEC))
+            put(ArmPose.REACH, ArmShow(ArmsOut.ACTIVE, 2.8f))
+            put(ArmPose.WOBBLE, ArmShow(ArmsOut.BOTH, WOBBLE_SEC))
+            put(ArmPose.DROOP, ArmShow(ArmsOut.NONE, 0f))
+            put(ArmPose.COVER_EYES, ArmShow(ArmsOut.BOTH, 3.2f))
+            put(ArmPose.HUFF, ArmShow(ArmsOut.BOTH, 1.3f))
+            put(ArmPose.FLAIL, ArmShow(ArmsOut.BOTH, 1.6f))
+            put(ArmPose.CHEEKS, ArmShow(ArmsOut.BOTH, INF))
+            put(ArmPose.REACH_FINGER, ArmShow(ArmsOut.ACTIVE, INF))
+        }
+
+        /** Arm pop-out spring (ω ≈ 22 rad/s, bouncy) and the slide back in (ω ≈ 15 rad/s, no bounce). */
+        private const val EXT_OUT_K = 480f
+        private const val EXT_OUT_DAMPING = 0.42f
+        private const val EXT_IN_K = 220f
+        private const val EXT_IN_DAMPING = 1f
+        private const val EXT_EPS = 0.003f
+        private const val EXT_V_EPS = 0.02f
+        /** A tucked hand sits this fraction of the way from its shoulder toward the ball centre. */
+        private const val TUCK = 0.28f
 
         fun poseFor(m: Mood): ArmPose = when (m) {
             Mood.CONTENT -> ArmPose.REST

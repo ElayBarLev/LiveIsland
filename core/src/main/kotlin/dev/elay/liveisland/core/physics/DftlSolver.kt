@@ -1,5 +1,6 @@
 package dev.elay.liveisland.core.physics
 
+import dev.elay.liveisland.core.body.HoleShape
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -12,8 +13,9 @@ import kotlin.math.sqrt
  *
  * One pass per step and zero stretch by construction: every segment is projected back to its strand's
  * [StrandField.segmentLength] from its parent, then the velocity is corrected by −[sDamp]·d(i+1)/dt so the chain
- * doesn't swing as if each particle were infinitely heavier than the next. Roots (i = 0) are pinned where
- * [HairGroom] put them; particles can't enter the camera hole (radius 1, the creature's "body").
+ * doesn't swing as if each particle were infinitely heavier than the next. Roots (i = 0) are pinned to the [hole]
+ * where [HairGroom] put them and ride along when it changes shape (the rest of each strand lags behind and settles:
+ * secondary motion); particles can't enter the hole (the creature's "body").
  *
  * Forces, all as accelerations in body units/s²: [gravityX]/[gravityY], a uniform [inertialX]/[inertialY] (the
  * phone's −linear acceleration and the body's jiggle, set by the caller), a spring back to the groom, finger
@@ -23,12 +25,12 @@ import kotlin.math.sqrt
  *
  * Everything lives in preallocated FloatArrays: [step] allocates nothing.
  */
-class DftlSolver(val field: StrandField) {
+class DftlSolver(val field: StrandField, val hole: HoleShape = HoleShape()) {
     var sDamp = 0.9f
     /** Spring back to the groom, 1/s². */
     var groomStiffness = 70f
     /** Velocity damping, 1/s. */
-    var drag = 3f
+    var drag = 4f
 
     var gravityX = 0f
     var gravityY = 0f
@@ -61,12 +63,16 @@ class DftlSolver(val field: StrandField) {
     private val cx = FloatArray(field.size)
     private val cy = FloatArray(field.size)
     private val phase = FloatArray(field.strandCount)
+    private val pushed = FloatArray(2)
     private var time = 0f
+    private var holeRevision = -1
 
     init {
         for (s in 0 until field.strandCount) {
             phase[s] = (s * 2.399963f) % (2f * PI.toFloat()) // golden angle: neighbours jitter out of step
         }
+        field.placeRoots(hole)
+        holeRevision = hole.revision
         // The plain groom, for measuring displacement (no lean, no lift).
         updateRest()
         field.restX.copyInto(field.groomX)
@@ -74,8 +80,10 @@ class DftlSolver(val field: StrandField) {
         layoutAtRest()
     }
 
-    /** Put every particle on its groom, at rest. */
+    /** Put every particle on its groom (roots on the hole's current shape), at rest. */
     fun layoutAtRest() {
+        field.placeRoots(hole)
+        holeRevision = hole.revision
         updateRest()
         for (k in 0 until field.size) {
             field.x[k] = field.restX[k]
@@ -96,6 +104,11 @@ class DftlSolver(val field: StrandField) {
     /** One fixed step of [h] seconds. Copies current → prev first, for render interpolation. */
     fun step(h: Float) {
         syncPrev()
+        if (hole.revision != holeRevision) {
+            // The hole changed shape: the roots move with it (after syncPrev, so they interpolate smoothly).
+            holeRevision = hole.revision
+            field.placeRoots(hole)
+        }
         time += h
         if (time > 1000f) time -= 1000f // keep float precision; the jitter is aperiodic anyway
         val leanDecay = exp(-h / LEAN_RELAX_SEC)
@@ -168,11 +181,9 @@ class DftlSolver(val field: StrandField) {
                 val qy = py[k]
                 var tx = qx
                 var ty = qy
-                val e = tx * tx + ty * ty
-                if (e < HOLE_R2) {
-                    val inv = HOLE_R / sqrt(e.coerceAtLeast(1e-6f))
-                    tx *= inv
-                    ty *= inv
+                if (hole.pushOut(tx, ty, HOLE_MARGIN, pushed)) {
+                    tx = pushed[0]
+                    ty = pushed[1]
                 }
                 var dx = tx - px[k - 1]
                 var dy = ty - py[k - 1]
@@ -212,6 +223,26 @@ class DftlSolver(val field: StrandField) {
             }
         }
         maxSpeed = sqrt(maxV2) / h
+    }
+
+    /**
+     * A velocity kick ([vx], [vy], body units/s) to every particle within [radius] of ([x], [y]), fading with
+     * distance: e.g. an arm pushing out through the hair parts it.
+     */
+    fun poke(x: Float, y: Float, radius: Float, vx: Float, vy: Float) {
+        val r2 = radius * radius
+        for (s in 0 until field.strandCount) {
+            for (i in 1 until n) {
+                val k = s * n + i
+                val dx = field.x[k] - x
+                val dy = field.y[k] - y
+                val d2 = dx * dx + dy * dy
+                if (d2 >= r2) continue
+                val w = 1f - sqrt(d2 / r2)
+                field.vx[k] += vx * w
+                field.vy[k] += vy * w
+            }
+        }
     }
 
     /** True when the slowest-to-settle part (fur) is still: under [speed] body units/s and leans relaxed. */
@@ -256,9 +287,8 @@ class DftlSolver(val field: StrandField) {
     companion object {
         /** Below this the hair counts as still (body units/s): ~2% of a strand length per second. */
         const val REST_SPEED = 0.012f
-        /** Particles stay this far from the hole centre (the hole has radius 1). */
-        const val HOLE_R = 1.04f
-        private const val HOLE_R2 = HOLE_R * HOLE_R
+        /** Particles stay outside the hole grown by this factor of its radius. */
+        const val HOLE_MARGIN = 1.04f
         private const val COMB_GAIN = 20f
         private const val LEAN_GAIN = 2f
         private const val LEAN_RELAX_SEC = 1.5f

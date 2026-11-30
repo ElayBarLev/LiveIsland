@@ -47,6 +47,12 @@ data class Genome(
     val armAngle: Float,
     val palette: Palette,
     val temperament: Temperament,
+    /**
+     * How the eyes are drawn. Not drawn from the seed yet: every seed gets [EyeStyle.DEFAULT] until a style is
+     * picked from the comparison sheets (docs/research/eyes.md). When seeds start choosing, append the draw at the
+     * end of [from] so existing creatures keep their other traits.
+     */
+    val eyeStyle: EyeStyle = EyeStyle.DEFAULT,
 ) {
     /** Every value pulled back into [GenomeRanges] (a hand-built or decoded genome can't come out uncanny). */
     fun clamped(): Genome = copy(
@@ -105,6 +111,7 @@ data class Genome(
                     saccadeRate = c(GenomeRanges.SACCADE_RATE),
                     curiosity = u(GenomeRanges.CURIOSITY),
                 ),
+                eyeStyle = EyeStyle.DEFAULT,
             ).clamped()
         }
 
@@ -139,6 +146,33 @@ data class Genome(
             palette = Palettes.SOOT,
             temperament = Temperament(stiffness = 180f, damping = 0.45f, blinkMeanSec = 4f, saccadeRate = 0.4f, curiosity = 0.5f),
         )
+    }
+}
+
+/**
+ * The eye designs being compared (docs/research/eyes.md). Each one draws the whole face vector (blink, gaze, squint,
+ * lid angle, happy crescents, eye scale) in its own idiom; `EyePainter` in :paint draws them.
+ */
+enum class EyeStyle {
+    /** White disc, big dark pupil with a lighter iris crescent, glints per [HighlightStyle]. The original look. */
+    CLASSIC,
+    /** Big round white eyes with a small dark pupil that roams far; one tiny glint. */
+    PIP,
+    /** Glowing rounded-rect "screen" eyes with no pupil; the whole eye moves, squashes and gets cut by the lids. */
+    SCREEN,
+    /** Tall glossy eyes: a big two-tone iris, a dark lash line and large highlights. */
+    GLOSSY,
+    /** Tall white jelly-bean eyes with a tall pupil. */
+    TALL,
+    /** Ink marks: short vertical bars, with floating brows for worried and annoyed and ^ ^ / − − strokes. */
+    LINE,
+    /** No white: a big gold/green iris in a dark rim; the pupil dilates (curious, happy) and contracts (surprised). */
+    OWL,
+    ;
+
+    companion object {
+        /** What every seed gets until Elay picks. */
+        val DEFAULT = CLASSIC
     }
 }
 

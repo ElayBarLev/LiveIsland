@@ -70,6 +70,7 @@ class GenomeTest {
             assertTrue(t.saccadeRate in GenomeRanges.SACCADE_RATE)
             assertTrue(t.curiosity in GenomeRanges.CURIOSITY)
             assertTrue(g.palette in Palettes.ALL, "palette ${g.palette.name} must come from the curated list")
+            assertEquals(EyeStyle.DEFAULT, g.eyeStyle, "seeds don't pick an eye style yet")
             assertEquals(g, g.clamped())
             palettes += g.palette.name
             highlights += g.highlight

@@ -19,8 +19,9 @@ import java.awt.CardLayout
 import java.awt.Color
 import java.awt.Cursor
 import java.awt.Dimension
-import java.awt.FlowLayout
 import java.awt.Font
+import java.awt.GridBagConstraints
+import java.awt.GridBagLayout
 import java.awt.GridLayout
 import java.awt.KeyboardFocusManager
 import java.awt.Toolkit
@@ -36,7 +37,6 @@ import java.util.Locale
 import javax.imageio.ImageIO
 import javax.swing.BorderFactory
 import javax.swing.Box
-import javax.swing.BoxLayout
 import javax.swing.ImageIcon
 import javax.swing.JButton
 import javax.swing.JCheckBox
@@ -55,6 +55,7 @@ import javax.swing.SwingConstants
 import javax.swing.SwingUtilities
 import javax.swing.Timer
 import javax.swing.WindowConstants
+import javax.swing.text.DefaultCaret
 import javax.swing.text.JTextComponent
 import kotlin.math.PI
 import kotlin.math.cos
@@ -66,7 +67,7 @@ import kotlin.random.Random
  * The tuner window: a magnified creature (mouse = finger) plus real-size previews on a [SkiaLayer], and a Swing side
  * panel for seed, genome overrides, mood, strands, background, time and the shader. Everything runs on the EDT.
  */
-class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
+class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null, private val windowSize: Dimension = Dimension(1400, 950)) {
 
     // --- shader ----------------------------------------------------------------------------------------------
     private val shaderFile: File? = System.getProperty("liveisland.shader")?.let(::File)?.takeIf { it.isFile }
@@ -139,6 +140,8 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
     private val cards = JPanel(CardLayout())
     private val seedField = JTextField(10)
     private val readout = JTextArea(9, 40)
+    private lateinit var sideColumn: ScrollColumn
+    private lateinit var sideScroll: JScrollPane
     private val status = JLabel(" ")
     private var syncing = false
     private val numberRows = ArrayList<NumberRow>()
@@ -184,16 +187,12 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
         cards.add(gallery.panel, "gallery")
 
         val side = buildPanel()
-        val scroll = JScrollPane(side).apply {
-            verticalScrollBar.unitIncrement = 16
-            preferredSize = Dimension(440, 900)
-            border = BorderFactory.createEmptyBorder()
-        }
+        sideScroll = ScrollColumn.scrollPane(side, SIDE_WIDTH)
         frame.defaultCloseOperation = WindowConstants.EXIT_ON_CLOSE
         frame.contentPane.layout = BorderLayout()
         frame.contentPane.add(cards, BorderLayout.CENTER)
-        frame.contentPane.add(scroll, BorderLayout.EAST)
-        frame.setSize(1400, 950)
+        frame.contentPane.add(sideScroll, BorderLayout.EAST)
+        frame.setSize(windowSize.width, windowSize.height)
         frame.setLocationRelativeTo(null)
         frame.isVisible = true
         layer.needRedraw()
@@ -202,7 +201,12 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
         if (shaderFile != null) Timer(300) { pollShader() }.start()
     }
 
-    /** Self-check: after [afterSec], save what the window's SkiaLayer drew to [out], print the render API and exit. */
+    /**
+     * Self-check: after [afterSec], save what the window's SkiaLayer drew to [out], print the render API and exit.
+     * Also saves the side panel: `-panel-top.png` (the visible part, scrolled to the top after the readout has
+     * updated a few times, to prove it stays there), `-panel-bottom.png` (scrolled to the end) and `-panel-full.png`
+     * (the whole column at its real height, to spot clipped rows).
+     */
     fun screenshotAndExit(out: File, afterSec: Float) {
         Timer((afterSec * 1000).toInt()) {
             val bitmap = layer.screenshot()
@@ -216,6 +220,36 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
             println("Wrote ${out.absolutePath} (${bitmap.width}x${bitmap.height}); ${layer.renderInfo.lines().firstOrNull()}")
             updateReadout()
             println(readout.text)
+            panelShots(out)
+        }.apply { isRepeats = false }.start()
+    }
+
+    private fun panelShots(out: File) {
+        val base = out.absolutePath.removeSuffix(".png")
+        val bar = sideScroll.verticalScrollBar
+        fun save(c: JComponent, w: Int, h: Int, suffix: String) {
+            val img = java.awt.image.BufferedImage(w.coerceAtLeast(1), h.coerceAtLeast(1), java.awt.image.BufferedImage.TYPE_INT_RGB)
+            val g = img.createGraphics()
+            c.paint(g)
+            g.dispose()
+            ImageIO.write(img, "png", File("$base-$suffix.png"))
+            println("Wrote $base-$suffix.png (${img.width}x${img.height})")
+        }
+        bar.value = 0
+        // Let the 4 Hz readout update a few times: the panel must stay scrolled to the top.
+        Timer(1200) {
+            val stayed = bar.value
+            save(sideScroll, sideScroll.width, sideScroll.height, "panel-top")
+            bar.value = bar.maximum
+            sideScroll.validate()
+            save(sideScroll, sideScroll.width, sideScroll.height, "panel-bottom")
+            val col = sideColumn
+            save(col, col.width, col.preferredSize.height.also { col.setSize(col.width, it); col.validate() }, "panel-full")
+            println(
+                "panel: frame ${frame.width}x${frame.height}, viewport ${sideScroll.viewport.width}x${sideScroll.viewport.height}, " +
+                    "column ${col.width}x${col.preferredSize.height}, scroll after readout updates = $stayed (want 0), " +
+                    "max ${bar.maximum - bar.visibleAmount}, h-scroll ${sideScroll.horizontalScrollBar.isVisible}",
+            )
             kotlin.system.exitProcess(0)
         }.apply { isRepeats = false }.start()
     }
@@ -514,9 +548,9 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
 
     private val pauseBox = JCheckBox("Pause (Space)")
 
-    private fun buildPanel(): JComponent {
-        val p = JPanel()
-        p.layout = BoxLayout(p, BoxLayout.Y_AXIS)
+    private fun buildPanel(): ScrollColumn {
+        val p = ScrollColumn()
+        sideColumn = p
         p.border = BorderFactory.createEmptyBorder(8, 8, 8, 8)
 
         p.add(section("Mode"))
@@ -576,7 +610,7 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
                 addActionListener { creature.setMood(m) }
             })
         }
-        p.add(left(moods))
+        p.add(singleRow(moods))
 
         p.add(section("Strands"))
         val strandBox = JComboBox(arrayOf("0 (shader only)", "120", "${Creature.DEFAULT_STRANDS}", "480", "960"))
@@ -660,13 +694,21 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
         shaderError.lineWrap = true
         shaderError.foreground = Color(0xE0, 0x50, 0x50)
         shaderError.font = Font(Font.MONOSPACED, Font.PLAIN, 11)
-        p.add(left(JScrollPane(shaderError).apply { preferredSize = Dimension(400, 80) }))
+        p.add(singleRow(JScrollPane(shaderError).apply { preferredSize = Dimension(200, 80) }))
 
         p.add(section("State"))
         readout.isEditable = false
         readout.font = Font(Font.MONOSPACED, Font.PLAIN, 11)
-        p.add(left(readout))
-        p.add(left(status))
+        // Setting the text 4×/s must not move the caret: a caret moved to the end scrolls the side panel to the
+        // bottom every time (the "can't scroll up" bug).
+        (readout.caret as? DefaultCaret)?.updatePolicy = DefaultCaret.NEVER_UPDATE
+        (shaderError.caret as? DefaultCaret)?.updatePolicy = DefaultCaret.NEVER_UPDATE
+        // The readout's lines are long; let them scroll sideways inside their own box instead of widening the panel.
+        p.add(singleRow(JScrollPane(readout, JScrollPane.VERTICAL_SCROLLBAR_NEVER, JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED).apply {
+            border = BorderFactory.createEmptyBorder()
+            preferredSize = Dimension(200, readout.preferredSize.height + 18)
+        }))
+        p.add(singleRow(status))
         p.add(Box.createVerticalGlue())
 
         syncControls()
@@ -717,7 +759,8 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
         val panel: JComponent
 
         init {
-            slider.preferredSize = Dimension(150, slider.preferredSize.height)
+            slider.preferredSize = Dimension(90, slider.preferredSize.height)
+            slider.minimumSize = Dimension(40, slider.preferredSize.height)
             if (field.isInt) {
                 slider.maximum = (field.max - field.min).toInt()
                 slider.snapToTicks = true
@@ -737,9 +780,11 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
                     syncControls()
                 }
             }
-            value.preferredSize = Dimension(52, value.preferredSize.height)
-            seeded.preferredSize = Dimension(80, seeded.preferredSize.height)
-            panel = flow(JLabel(field.label).apply { preferredSize = Dimension(88, preferredSize.height) }, slider, value, seeded, reset)
+            // Size from sample text: an empty JLabel's preferred height is 0, which hid these labels.
+            val h = JLabel("seed 0.000").preferredSize.height
+            value.preferredSize = Dimension(48, h)
+            seeded.preferredSize = Dimension(84, h)
+            panel = gridRow(JLabel(field.label).apply { preferredSize = Dimension(88, preferredSize.height) }, slider, value, seeded, reset)
         }
 
         private fun fromSlider(v: Int): Float =
@@ -927,28 +972,37 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
     // ============================================================================================================
     // Small Swing helpers
 
-    private fun section(title: String) = left(JLabel(title).apply {
+    private fun section(title: String) = singleRow(JLabel(title).apply {
         font = font.deriveFont(Font.BOLD, 13f)
         border = BorderFactory.createEmptyBorder(10, 0, 2, 0)
     })
 
-    private fun note(text: String) = left(JTextArea(text).apply {
+    /** Wrapped help text; its height follows the panel's width. */
+    private fun note(text: String) = singleRow(JTextArea(text).apply {
         isEditable = false
         lineWrap = true
         wrapStyleWord = true
         isOpaque = false
         font = Font(Font.SANS_SERIF, Font.PLAIN, 11)
-        columns = 38
+        (caret as? DefaultCaret)?.updatePolicy = DefaultCaret.NEVER_UPDATE
     })
 
-    private fun flow(vararg items: JComponent) = left(JPanel(FlowLayout(FlowLayout.LEFT, 4, 1)).apply {
-        for (i in items) add(i)
-    })
+    private fun flow(vararg items: JComponent) = flowRow(*items)
 
-    private fun left(c: JComponent): JComponent {
-        c.alignmentX = JComponent.LEFT_ALIGNMENT
-        c.maximumSize = Dimension(Int.MAX_VALUE, c.preferredSize.height)
-        return c
+    /**
+     * label | control (stretches) | the rest: one line whatever the panel width, so genome rows never wrap into a
+     * mess. The second item takes the spare width.
+     */
+    private fun gridRow(vararg items: JComponent): JComponent = Row(GridBagLayout()).apply {
+        items.forEachIndexed { i, c ->
+            add(c, GridBagConstraints().apply {
+                gridx = i
+                weightx = if (i == 1) 1.0 else 0.0
+                fill = if (i == 1) GridBagConstraints.HORIZONTAL else GridBagConstraints.NONE
+                anchor = GridBagConstraints.WEST
+                insets = java.awt.Insets(1, 2, 1, 2)
+            })
+        }
     }
 
     private companion object {
@@ -958,6 +1012,8 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
         const val MAX_DT = 1f / 15f
         const val PACING_SLACK = 0.004f
         const val SLIDER_STEPS = 1000
+        /** Side panel width, px (it scrolls vertically; rows wrap to this width). */
+        const val SIDE_WIDTH = 460
         const val GALLERY_COLUMNS = 4
         const val GALLERY_ROWS = 3
         const val GALLERY_PAGE = GALLERY_COLUMNS * GALLERY_ROWS

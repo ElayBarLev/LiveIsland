@@ -25,7 +25,12 @@ fun main(argv: Array<String>) {
         return
     }
     SwingUtilities.invokeLater {
-        val window = TunerWindow(initialSeed = args["seed"]?.toLong() ?: 1L, startContext = args["context"]?.let(Wallpaper::parse))
+        val size = args["window-size"]?.lowercase()?.split('x')?.let { java.awt.Dimension(it[0].toInt(), it[1].toInt()) }
+        val window = TunerWindow(
+            initialSeed = args["seed"]?.toLong() ?: 1L,
+            startContext = args["context"]?.let(Wallpaper::parse),
+            windowSize = size ?: java.awt.Dimension(1400, 950),
+        )
         window.show()
         args["window-shot"]?.let { window.screenshotAndExit(java.io.File(it), args["after"]?.toFloat() ?: 5f) }
     }
@@ -53,7 +58,9 @@ private val USAGE = """
       (no args)                 open the tuner window
       --seed N                  start at seed N
       --context dark            start in phone-context mode (light, dark, busy)
-      --window-shot out.png     open the window, save what it drew after --after 5 s, and exit (self-check)
+      --window-size 1400x950    initial window size
+      --window-shot out.png     open the window, save what it drew after --after 5 s (plus the side panel at the
+                                top, at the bottom and in full: out-panel-*.png), and exit (self-check)
       --snapshot out.png        render headlessly and exit; relative paths resolve against the repo root
         --time 2.5              seconds to simulate first (default 2.5)
         --size 800 | 1080x940   image size in px (default 800)

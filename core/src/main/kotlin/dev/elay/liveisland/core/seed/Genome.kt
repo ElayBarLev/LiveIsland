@@ -26,8 +26,61 @@ data class Genome(
     val palette: Palette,
     val temperament: Temperament,
 ) {
+    /** Every value pulled back into [GenomeRanges] (a hand-built or decoded genome can't come out uncanny). */
+    fun clamped(): Genome = copy(
+        bodyAspect = bodyAspect.coerceIn(GenomeRanges.BODY_ASPECT),
+        eyeSize = eyeSize.coerceIn(GenomeRanges.EYE_SIZE),
+        eyeSpacing = eyeSpacing.coerceIn(GenomeRanges.EYE_SPACING),
+        eyeLine = eyeLine.coerceIn(GenomeRanges.EYE_LINE),
+        furLength = furLength.coerceIn(GenomeRanges.FUR_LENGTH),
+        tuftCount = tuftCount.coerceIn(GenomeRanges.TUFT_COUNT),
+        feet = if (feet >= 1) 2 else 0,
+        palette = Palettes.applyLightTipRule(palette),
+        temperament = temperament.clamped(),
+    )
+
     companion object {
-        /** A fixed, mid-range creature for tests and the lab. M1 adds `from(seed)`. */
+        /**
+         * The creature for [seed]. Deterministic across JVMs and releases (own [SplitMix64], fixed draw order).
+         * Draw order is part of the format: append new parameters at the end, never reorder, or every
+         * existing user's creature changes.
+         */
+        fun from(seed: Long): Genome {
+            val r = SplitMix64(seed)
+            return Genome(
+                seed = seed,
+                bodyAspect = r.centred(GenomeRanges.BODY_ASPECT.start, GenomeRanges.BODY_ASPECT.endInclusive),
+                eyeSize = r.centred(GenomeRanges.EYE_SIZE.start, GenomeRanges.EYE_SIZE.endInclusive),
+                eyeSpacing = r.centred(GenomeRanges.EYE_SPACING.start, GenomeRanges.EYE_SPACING.endInclusive),
+                eyeLine = r.range(GenomeRanges.EYE_LINE.start, GenomeRanges.EYE_LINE.endInclusive),
+                furLength = r.centred(GenomeRanges.FUR_LENGTH.start, GenomeRanges.FUR_LENGTH.endInclusive),
+                tuftCount = GenomeRanges.TUFT_COUNT.first + r.nextInt(GenomeRanges.TUFT_COUNT.last - GenomeRanges.TUFT_COUNT.first + 1),
+                appendage = pickAppendage(r),
+                feet = if (r.chance(0.65f)) 2 else 0,
+                palette = Palettes.pick(r),
+                temperament = Temperament(
+                    stiffness = r.centred(GenomeRanges.STIFFNESS.start, GenomeRanges.STIFFNESS.endInclusive),
+                    damping = r.centred(GenomeRanges.DAMPING.start, GenomeRanges.DAMPING.endInclusive),
+                    blinkMeanSec = r.range(GenomeRanges.BLINK_MEAN_SEC.start, GenomeRanges.BLINK_MEAN_SEC.endInclusive),
+                    saccadeRate = r.centred(GenomeRanges.SACCADE_RATE.start, GenomeRanges.SACCADE_RATE.endInclusive),
+                    curiosity = r.range(GenomeRanges.CURIOSITY.start, GenomeRanges.CURIOSITY.endInclusive),
+                ),
+            ).clamped()
+        }
+
+        private fun pickAppendage(r: SplitMix64): Appendage {
+            // Ears are the friendliest silhouettes, horns the least, so they're weighted that way.
+            val x = r.nextInt(20)
+            return when {
+                x < 3 -> Appendage.NONE
+                x < 10 -> Appendage.ROUND_EARS
+                x < 15 -> Appendage.SOFT_POINTY_EARS
+                x < 18 -> Appendage.ANTENNA
+                else -> Appendage.TINY_HORNS
+            }
+        }
+
+        /** A fixed, mid-range creature for tests and the lab. */
         val DEFAULT = Genome(
             seed = 0L,
             bodyAspect = 1.0f,
@@ -68,4 +121,29 @@ data class Temperament(
     val saccadeRate: Float,
     /** 0–1, how readily it turns Curious. */
     val curiosity: Float,
-)
+) {
+    fun clamped() = Temperament(
+        stiffness = stiffness.coerceIn(GenomeRanges.STIFFNESS),
+        damping = damping.coerceIn(GenomeRanges.DAMPING),
+        blinkMeanSec = blinkMeanSec.coerceIn(GenomeRanges.BLINK_MEAN_SEC),
+        saccadeRate = saccadeRate.coerceIn(GenomeRanges.SACCADE_RATE),
+        curiosity = curiosity.coerceIn(GenomeRanges.CURIOSITY),
+    )
+}
+
+/** The clamped parameter space from docs/research/02. Temperament ranges are judgement calls (see the table there). */
+object GenomeRanges {
+    val BODY_ASPECT = 0.85f..1.1f
+    val EYE_SIZE = 0.18f..0.28f
+    val EYE_SPACING = 0.45f..0.65f
+    val EYE_LINE = 0.50f..0.60f
+    val FUR_LENGTH = 0.04f..0.10f
+    val TUFT_COUNT = 12..24
+    /** Body jiggle spring, 1/s². √180 ≈ 13 rad/s ≈ 2 Hz wobble. */
+    val STIFFNESS = 120f..260f
+    /** Body jiggle damping ratio; < 1 bounces. */
+    val DAMPING = 0.3f..0.6f
+    val BLINK_MEAN_SEC = 3f..5f
+    val SACCADE_RATE = 0.25f..0.7f
+    val CURIOSITY = 0f..1f
+}

@@ -24,11 +24,18 @@ class GenomeTest {
 
     @Test
     fun aKnownSeedStaysPinned() {
-        // Guards the draw order: reordering draws in Genome.from would silently change every user's creature.
+        // Guards the draw order: reordering or adding draws in the middle of Genome.from would silently change
+        // every user's creature. If you change it on purpose, bump CreatureState.VERSION and update these.
         val g = Genome.from(12345L)
-        val again = Genome.from(12345L)
-        assertEquals(g.hashCode(), again.hashCode())
-        assertEquals(g.palette.name, Genome.from(12345L).palette.name)
+        assertEquals(0.89223707f, g.bodyAspect)
+        assertEquals(0.19478302f, g.eyeSize)
+        assertEquals(0.067337334f, g.furLength)
+        assertEquals(17, g.tuftCount)
+        assertEquals(Appendage.ANTENNA, g.appendage)
+        assertEquals(2, g.feet)
+        assertEquals("cocoa", g.palette.name)
+        assertEquals(249.37517f, g.temperament.stiffness)
+        assertEquals(0.14384729f, g.temperament.curiosity)
     }
 
     @Test

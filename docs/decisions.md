@@ -17,7 +17,7 @@ lives in an overlay near the camera hole and reacts on-device to what's on scree
 | Platform scope | Must work on ColorOS for testing, **planned for all Android** |
 | Rendering route | **Full-control overlay** (not just the notification capsule) |
 | Creature | Procedural generator, animated, with a **fluffy hair/fur simulation** |
-| Creature look | **No visible body.** A ball of simulated hair all around the camera hole, so the hole is its "body"; cute eyes and tiny arms. A soot-sprite *style*, but an original design (30 Nov 2026, replaces the M2 round-body look) |
+| Creature look | **No visible body.** A ball of simulated hair all around the camera hole, so the hole is its "body"; cute eyes and tiny arms. A soot-sprite *style*, but an original design (30 Nov 2026, replaces the M2 round-body look). Built: body space is centred on the hole with the hole radius as unit; eyes sit in the hair below the hole; arms poke out of the lower sides and pose per mood |
 | Brain | Runs **fully locally** and reacts to screen content |
 | Privacy | FOSS and privacy first: on-device only, open-source parts preferred |
 | Dev machine | Elay's PC running **CachyOS** (Arch, fish shell), with **Claude Code** on the PC |

@@ -10,27 +10,23 @@ import kotlin.math.sqrt
 /**
  * Dynamic Follow-the-Leader (Müller, Kim & Chentanez 2012) over a [StrandField], in body space.
  *
- * One pass per step and zero stretch by construction: every segment is projected back to [StrandField.segmentLength]
- * from its parent, then the velocity is corrected by −[sDamp]·d(i+1)/dt so the chain doesn't swing as if each
- * particle were infinitely heavier than the next. Roots (i = 0) are pinned on the body rim.
+ * One pass per step and zero stretch by construction: every segment is projected back to its strand's
+ * [StrandField.segmentLength] from its parent, then the velocity is corrected by −[sDamp]·d(i+1)/dt so the chain
+ * doesn't swing as if each particle were infinitely heavier than the next. Roots (i = 0) are pinned where
+ * [HairGroom] put them; particles can't enter the camera hole (radius 1, the creature's "body").
  *
  * Forces, all as accelerations in body units/s²: [gravityX]/[gravityY], a uniform [inertialX]/[inertialY] (the
  * phone's −linear acceleration and the body's jiggle, set by the caller), a spring back to the groom, finger
- * combing, and a small noise for [agitation]. The groom points outward along the rim normal, bent by [lift]
- * (−1 = lies flat) and by per-strand [lean] that combing leaves behind and that relaxes over a few seconds.
+ * combing, and a small noise for [agitation]. The groom grows along each strand's normal and bends by its curl;
+ * [lift] fluffs it out (+1: straighter, stiffer) or lays it flat (−1), and per-strand [lean] that combing leaves
+ * behind relaxes over a few seconds.
  *
  * Everything lives in preallocated FloatArrays: [step] allocates nothing.
  */
-class DftlSolver(
-    val field: StrandField,
-    /** Body width : height, as in the genome. The rim is x² + (y·aspect)² = 1. */
-    val bodyAspect: Float,
-    /** Total strand length in body units. */
-    furLength: Float,
-) {
+class DftlSolver(val field: StrandField) {
     var sDamp = 0.9f
     /** Spring back to the groom, 1/s². */
-    var groomStiffness = 160f
+    var groomStiffness = 70f
     /** Velocity damping, 1/s. */
     var drag = 3f
 
@@ -49,8 +45,8 @@ class DftlSolver(
     var fingerY = 0f
     var fingerVx = 0f
     var fingerVy = 0f
-    /** Finger influence radius in body units. */
-    var fingerRadius = 0.35f
+    /** Finger influence radius in body units (a fingertip is about three hole radii across). */
+    var fingerRadius = 1.0f
 
     /** Per-strand groom rotation left by combing, radians. Relaxes back to 0. */
     val lean = FloatArray(field.strandCount)
@@ -68,24 +64,13 @@ class DftlSolver(
     private var time = 0f
 
     init {
-        field.segmentLength = furLength / (n - 1)
-        val a2 = bodyAspect * bodyAspect
         for (s in 0 until field.strandCount) {
-            val ang = 2.0 * PI * s / field.strandCount
-            val rx = cos(ang).toFloat()
-            val ry = (sin(ang) / bodyAspect).toFloat()
-            // Gradient of x² + (a·y)² is (2x, 2a²y): the outward normal of the ellipse.
-            val gx = rx
-            val gy = a2 * ry
-            val gl = sqrt(gx * gx + gy * gy)
-            field.normalX[s] = gx / gl
-            field.normalY[s] = gy / gl
-            val root = field.index(s, 0)
-            field.x[root] = rx
-            field.y[root] = ry
             phase[s] = (s * 2.399963f) % (2f * PI.toFloat()) // golden angle: neighbours jitter out of step
         }
+        // The plain groom, for measuring displacement (no lean, no lift).
         updateRest()
+        field.restX.copyInto(field.groomX)
+        field.restY.copyInto(field.groomY)
         layoutAtRest()
     }
 
@@ -119,7 +104,6 @@ class DftlSolver(
         val groomK = groomStiffness * (1f + 0.6f * lift.coerceAtLeast(0f))
         val dragFactor = exp(-drag * h)
         val agitationAccel = agitation * AGITATION_ACCEL
-        val l = field.segmentLength
         val x = field.x
         val y = field.y
         val vx = field.vx
@@ -133,7 +117,7 @@ class DftlSolver(
                 val root = field.index(s, 0)
                 val dx = x[root] - fingerX
                 val dy = y[root] - fingerY
-                val reach = fingerRadius + l * (n - 1)
+                val reach = fingerRadius + field.length(s)
                 val d2 = dx * dx + dy * dy
                 if (d2 < reach * reach) {
                     val w = 1f - sqrt(d2) / reach
@@ -148,6 +132,7 @@ class DftlSolver(
 
         for (s in 0 until field.strandCount) {
             val base = s * n
+            val l = field.segmentLength[s]
             px[base] = x[base]
             py[base] = y[base]
             val jitterPhase = time * AGITATION_HZ * 2f * PI.toFloat() + phase[s]
@@ -176,16 +161,16 @@ class DftlSolver(
                 py[k] = y[k] + h * vy[k] + h * h * fy
             }
 
-            // Follow the leader: collide with the body, then pull back to exactly l from the parent.
+            // Follow the leader: keep out of the hole, then pull back to exactly l from the parent.
             for (i in 1 until n) {
                 val k = base + i
                 val qx = px[k]
                 val qy = py[k]
                 var tx = qx
                 var ty = qy
-                val e = tx * tx + (ty * bodyAspect) * (ty * bodyAspect)
-                if (e < 1f) {
-                    val inv = 1f / sqrt(e.coerceAtLeast(1e-6f))
+                val e = tx * tx + ty * ty
+                if (e < HOLE_R2) {
+                    val inv = HOLE_R / sqrt(e.coerceAtLeast(1e-6f))
                     tx *= inv
                     ty *= inv
                 }
@@ -238,8 +223,11 @@ class DftlSolver(
 
     private fun updateRest() {
         val flatten = (-lift).coerceIn(0f, 1f) * MAX_FLATTEN
-        val l = field.segmentLength
+        // Fluffed-out hair stands straighter; flat hair keeps its curl.
+        val curlScale = 1f - 0.6f * lift.coerceIn(0f, 1f)
         for (s in 0 until field.strandCount) {
+            val l = field.segmentLength[s]
+            val bend = field.curl[s] * curlScale
             val nx = field.normalX[s]
             val ny = field.normalY[s]
             // Counter-clockwise tangent; flat fur lies "downhill" whichever side of the body it's on.
@@ -247,30 +235,37 @@ class DftlSolver(
             val ty = nx
             val down = if (ty >= 0f) 1f else -1f
             val theta = (lean[s] + down * flatten).coerceIn(-MAX_BEND, MAX_BEND)
-            val c = cos(theta)
-            val sn = sin(theta)
-            val dirX = nx * c + tx * sn
-            val dirY = ny * c + ty * sn
             val base = s * n
-            val rx = field.x[base]
-            val ry = field.y[base]
-            for (i in 0 until n) {
-                field.restX[base + i] = rx + dirX * l * i
-                field.restY[base + i] = ry + dirY * l * i
+            var rx = field.x[base]
+            var ry = field.y[base]
+            field.restX[base] = rx
+            field.restY[base] = ry
+            for (i in 1 until n) {
+                // Segment i turns by the strand's curl once more than segment i−1: a smooth arc.
+                val a = theta + bend * (i - 0.5f)
+                val c = cos(a)
+                val sn = sin(a)
+                rx += (nx * c + tx * sn) * l
+                ry += (ny * c + ty * sn) * l
+                field.restX[base + i] = rx
+                field.restY[base + i] = ry
             }
         }
     }
 
     companion object {
-        /** Below this the fur counts as still (body units/s). Fur is ~0.07 long, so this is ~10% of a length per second. */
-        const val REST_SPEED = 0.008f
+        /** Below this the hair counts as still (body units/s): ~2% of a strand length per second. */
+        const val REST_SPEED = 0.012f
+        /** Particles stay this far from the hole centre (the hole has radius 1). */
+        const val HOLE_R = 1.04f
+        private const val HOLE_R2 = HOLE_R * HOLE_R
         private const val COMB_GAIN = 20f
-        private const val LEAN_GAIN = 6f
+        private const val LEAN_GAIN = 2f
         private const val LEAN_RELAX_SEC = 1.5f
         private const val MAX_LEAN = 1f
         private const val MAX_FLATTEN = 1.1f
         private const val MAX_BEND = 1.35f
-        private const val AGITATION_ACCEL = 6f
+        private const val AGITATION_ACCEL = 16f
         private const val AGITATION_HZ = 7f
     }
 }

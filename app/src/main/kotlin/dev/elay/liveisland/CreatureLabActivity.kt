@@ -17,6 +17,7 @@ import android.widget.TextView
 import dev.elay.liveisland.core.Creature
 import dev.elay.liveisland.core.mood.Mood
 import dev.elay.liveisland.core.mood.MoodVector
+import dev.elay.liveisland.paint.CreaturePainter
 import dev.elay.liveisland.render.CreatureView
 import kotlin.random.Random
 
@@ -57,18 +58,23 @@ class CreatureLabActivity : Activity() {
                 topMargin = dp(8)
             })
 
-            minis = MINI_SIZES_DP.map { size ->
+            // Real size: the frame is CreaturePainter.FRAME_W × FRAME_H hole radii, so a frame of
+            // FRAME_W × r dp shows the creature as it would sit around a hole of radius r dp.
+            minis = MINI_HOLE_DP.map { r ->
                 CreatureView(this@CreatureLabActivity).apply {
                     drivesCreature = false
                     setBackgroundColor(BACKGROUNDS[bgIndex])
-                    layoutParams = LinearLayout.LayoutParams(dp(size), dp(size)).apply { marginEnd = dp(8) }
+                    layoutParams = LinearLayout.LayoutParams(
+                        dp((CreaturePainter.FRAME_W * r).toInt()),
+                        dp((CreaturePainter.FRAME_H * r).toInt()),
+                    ).apply { marginEnd = dp(8) }
                 }
             }
             view.onFrame = { for (m in minis) m.invalidate() }
             addView(LinearLayout(this@CreatureLabActivity).apply {
                 setPadding(0, dp(8), 0, 0)
                 for (m in minis) addView(m)
-                addView(text("Real size: ${MINI_SIZES_DP.joinToString(" / ")} dp frames", 12f))
+                addView(text("Real size around a hole of radius ${MINI_HOLE_DP.joinToString(" / ")} dp", 12f))
             })
 
             readout = text("", 12f).apply {
@@ -102,7 +108,7 @@ class CreatureLabActivity : Activity() {
             }))
 
             addView(section("Strands"))
-            addView(grid(4, listOf(0, 96, 200, 500).map { n ->
+            addView(grid(4, listOf(0, Creature.DEFAULT_STRANDS / 2, Creature.DEFAULT_STRANDS, Creature.DEFAULT_STRANDS * 2).map { n ->
                 button(if (n == 0) "0 (shader)" else "$n") {
                     shaderOnly = n == 0
                     strands = if (n == 0) Creature.DEFAULT_STRANDS else n
@@ -206,7 +212,7 @@ class CreatureLabActivity : Activity() {
         val target = c.frameState.targetFps?.let { "%.0f".format(it) } ?: "system"
         readout.text = buildString {
             append("state ${c.frameState}  target $target  measured %.1f fps\n".format(view.measuredFps))
-            append("mood ${c.mood}  strands ${if (shaderOnly) "0 (shader only)" else c.strands.strandCount}\n")
+            append("mood ${c.mood}  arms ${c.arms.pose}  strands ${if (shaderOnly) "0 (shader only)" else c.strands.strandCount}\n")
             append(c.genome.describe())
         }
     }
@@ -245,7 +251,8 @@ class CreatureLabActivity : Activity() {
             "wink + agitated" to { f -> f.leftOpen = 0f; f.furAgitation = 1f; f.gazeX = -0.6f },
         )
 
-        private val MINI_SIZES_DP = listOf(110, 64)
+        /** Hole radii for the real-size mirrors, dp (the OnePlus 15R's cutout is ~9 dp; M6 measures it). */
+        private val MINI_HOLE_DP = listOf(9f, 7f)
 
         /** Status-bar black (where it will live), a mid wallpaper grey, and white. */
         private val BACKGROUNDS = intArrayOf(Color.BLACK, 0xFF5A6270.toInt(), Color.WHITE)

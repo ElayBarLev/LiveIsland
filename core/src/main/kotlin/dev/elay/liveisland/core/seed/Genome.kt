@@ -2,39 +2,69 @@ package dev.elay.liveisland.core.seed
 
 /**
  * Everything that makes one creature look and move like itself, derived from a single seed.
- * Ranges follow docs/research/02 § "A seed maps into a clamped, curated parameter space":
- * every value is pushed toward cute but clamped so no seed comes out uncanny.
- * Lengths are fractions of the body width unless noted.
+ *
+ * The creature has no visible body: the camera hole *is* its body, wrapped in a ball of hair, with two eyes in the
+ * hair below the hole and two tiny arms poking out of the sides. Lengths are in **hole radii** (the unit of body
+ * space, see `Creature`), so the creature scales with the calibrated cutout. Angles are in degrees.
+ *
+ * Ranges are clamped so every seed comes out cute (docs/research/02 § "A seed maps into a clamped, curated parameter
+ * space": push toward the baby schema, cap it before it gets uncanny), and they are chosen so that every combination
+ * fits: the eyes clear the hole and each other, and the ball is sized from the eyes (`Anatomy`), so no seed needs a
+ * cross-field fix-up here.
  */
 data class Genome(
     val seed: Long,
-    /** Body width : height, 0.85–1.1. */
-    val bodyAspect: Float,
-    /** Eye size, 0.18–0.28 × body width. */
+    /** Hole centre to the top of the hair ball, 1.9–2.5. */
+    val crownHeight: Float,
+    /** Hair below the bottom of the eyes, 0.55–0.95. */
+    val chinDepth: Float,
+    /** Ball width : height, 0.95–1.1 (the ball widens further if the eyes need room, see `Anatomy`). */
+    val ballWidth: Float,
+    /** Free length of the outer guide strands, 0.45–0.85. */
+    val hairLength: Float,
+    /** How solid the hair fringe is, 0.55–1 (low = wispy, see-through tips). */
+    val hairDensity: Float,
+    /** 0 = straight, 1 = wavy locks. 0–0.85. */
+    val hairCurl: Float,
+    /** Length and direction scatter of the hair, 0.1–0.9. */
+    val hairFrizz: Float,
+    /** Eye radius, 0.46–0.62. */
     val eyeSize: Float,
-    /** Distance between eye centres, 0.45–0.65 × body width. */
-    val eyeSpacing: Float,
-    /** Eye line from the top, 0.50–0.60 of body height. */
-    val eyeLine: Float,
-    /** Fur length, 0.04–0.10 × body radius. */
-    val furLength: Float,
-    /** Tufts around the rim, 12–24. */
-    val tuftCount: Int,
-    val appendage: Appendage,
-    /** 0 or 2 foot nubs. */
-    val feet: Int,
+    /** Hole centre to each eye centre, 1.8–2.25. */
+    val eyeDistance: Float,
+    /** Eye centres sit this far off straight-down, either side of the hole, 26–44°. */
+    val eyeAngle: Float,
+    /** Pupil radius as a fraction of the eye radius, 0.5–0.68. */
+    val pupilSize: Float,
+    val highlight: HighlightStyle,
+    /** Shoulder to hand at full stretch, 1.35–1.8 (about half of it is buried in the hair). */
+    val armLength: Float,
+    /** Arm stroke width, 0.12–0.16. */
+    val armThickness: Float,
+    /** Hand radius, 0.18–0.23. */
+    val handSize: Float,
+    /** Shoulders sit this far off straight-down, measured from the ball centre, 54–72°. */
+    val armAngle: Float,
     val palette: Palette,
     val temperament: Temperament,
 ) {
     /** Every value pulled back into [GenomeRanges] (a hand-built or decoded genome can't come out uncanny). */
     fun clamped(): Genome = copy(
-        bodyAspect = bodyAspect.coerceIn(GenomeRanges.BODY_ASPECT),
+        crownHeight = crownHeight.coerceIn(GenomeRanges.CROWN_HEIGHT),
+        chinDepth = chinDepth.coerceIn(GenomeRanges.CHIN_DEPTH),
+        ballWidth = ballWidth.coerceIn(GenomeRanges.BALL_WIDTH),
+        hairLength = hairLength.coerceIn(GenomeRanges.HAIR_LENGTH),
+        hairDensity = hairDensity.coerceIn(GenomeRanges.HAIR_DENSITY),
+        hairCurl = hairCurl.coerceIn(GenomeRanges.HAIR_CURL),
+        hairFrizz = hairFrizz.coerceIn(GenomeRanges.HAIR_FRIZZ),
         eyeSize = eyeSize.coerceIn(GenomeRanges.EYE_SIZE),
-        eyeSpacing = eyeSpacing.coerceIn(GenomeRanges.EYE_SPACING),
-        eyeLine = eyeLine.coerceIn(GenomeRanges.EYE_LINE),
-        furLength = furLength.coerceIn(GenomeRanges.FUR_LENGTH),
-        tuftCount = tuftCount.coerceIn(GenomeRanges.TUFT_COUNT),
-        feet = if (feet >= 1) 2 else 0,
+        eyeDistance = eyeDistance.coerceIn(GenomeRanges.EYE_DISTANCE),
+        eyeAngle = eyeAngle.coerceIn(GenomeRanges.EYE_ANGLE),
+        pupilSize = pupilSize.coerceIn(GenomeRanges.PUPIL_SIZE),
+        armLength = armLength.coerceIn(GenomeRanges.ARM_LENGTH),
+        armThickness = armThickness.coerceIn(GenomeRanges.ARM_THICKNESS),
+        handSize = handSize.coerceIn(GenomeRanges.HAND_SIZE),
+        armAngle = armAngle.coerceIn(GenomeRanges.ARM_ANGLE),
         palette = Palettes.applyLightTipRule(palette),
         temperament = temperament.clamped(),
     )
@@ -47,66 +77,94 @@ data class Genome(
          */
         fun from(seed: Long): Genome {
             val r = SplitMix64(seed)
+            fun c(range: ClosedFloatingPointRange<Float>) = r.centred(range.start, range.endInclusive)
+            fun u(range: ClosedFloatingPointRange<Float>) = r.range(range.start, range.endInclusive)
             return Genome(
                 seed = seed,
-                bodyAspect = r.centred(GenomeRanges.BODY_ASPECT.start, GenomeRanges.BODY_ASPECT.endInclusive),
-                eyeSize = r.centred(GenomeRanges.EYE_SIZE.start, GenomeRanges.EYE_SIZE.endInclusive),
-                eyeSpacing = r.centred(GenomeRanges.EYE_SPACING.start, GenomeRanges.EYE_SPACING.endInclusive),
-                eyeLine = r.range(GenomeRanges.EYE_LINE.start, GenomeRanges.EYE_LINE.endInclusive),
-                furLength = r.centred(GenomeRanges.FUR_LENGTH.start, GenomeRanges.FUR_LENGTH.endInclusive),
-                tuftCount = GenomeRanges.TUFT_COUNT.first + r.nextInt(GenomeRanges.TUFT_COUNT.last - GenomeRanges.TUFT_COUNT.first + 1),
-                appendage = pickAppendage(r),
-                feet = if (r.chance(0.65f)) 2 else 0,
+                crownHeight = c(GenomeRanges.CROWN_HEIGHT),
+                chinDepth = c(GenomeRanges.CHIN_DEPTH),
+                ballWidth = c(GenomeRanges.BALL_WIDTH),
+                hairLength = c(GenomeRanges.HAIR_LENGTH),
+                hairDensity = u(GenomeRanges.HAIR_DENSITY),
+                hairCurl = u(GenomeRanges.HAIR_CURL),
+                hairFrizz = c(GenomeRanges.HAIR_FRIZZ),
+                eyeSize = c(GenomeRanges.EYE_SIZE),
+                eyeDistance = c(GenomeRanges.EYE_DISTANCE),
+                eyeAngle = c(GenomeRanges.EYE_ANGLE),
+                pupilSize = c(GenomeRanges.PUPIL_SIZE),
+                highlight = pickHighlight(r),
+                armLength = c(GenomeRanges.ARM_LENGTH),
+                armThickness = c(GenomeRanges.ARM_THICKNESS),
+                handSize = c(GenomeRanges.HAND_SIZE),
+                armAngle = c(GenomeRanges.ARM_ANGLE),
                 palette = Palettes.pick(r),
                 temperament = Temperament(
-                    stiffness = r.centred(GenomeRanges.STIFFNESS.start, GenomeRanges.STIFFNESS.endInclusive),
-                    damping = r.centred(GenomeRanges.DAMPING.start, GenomeRanges.DAMPING.endInclusive),
-                    blinkMeanSec = r.range(GenomeRanges.BLINK_MEAN_SEC.start, GenomeRanges.BLINK_MEAN_SEC.endInclusive),
-                    saccadeRate = r.centred(GenomeRanges.SACCADE_RATE.start, GenomeRanges.SACCADE_RATE.endInclusive),
-                    curiosity = r.range(GenomeRanges.CURIOSITY.start, GenomeRanges.CURIOSITY.endInclusive),
+                    stiffness = c(GenomeRanges.STIFFNESS),
+                    damping = c(GenomeRanges.DAMPING),
+                    blinkMeanSec = u(GenomeRanges.BLINK_MEAN_SEC),
+                    saccadeRate = c(GenomeRanges.SACCADE_RATE),
+                    curiosity = u(GenomeRanges.CURIOSITY),
                 ),
             ).clamped()
         }
 
-        private fun pickAppendage(r: SplitMix64): Appendage {
-            // Ears are the friendliest silhouettes, horns the least, so they're weighted that way.
-            val x = r.nextInt(20)
+        private fun pickHighlight(r: SplitMix64): HighlightStyle {
+            val x = r.nextInt(10)
             return when {
-                x < 3 -> Appendage.NONE
-                x < 10 -> Appendage.ROUND_EARS
-                x < 15 -> Appendage.SOFT_POINTY_EARS
-                x < 18 -> Appendage.ANTENNA
-                else -> Appendage.TINY_HORNS
+                x < 5 -> HighlightStyle.CLASSIC
+                x < 8 -> HighlightStyle.SPARKLE
+                else -> HighlightStyle.TWIN
             }
         }
 
-        /** A fixed, mid-range creature for tests and the lab. */
+        /** A fixed, mid-range soot creature for tests and the lab. */
         val DEFAULT = Genome(
             seed = 0L,
-            bodyAspect = 1.0f,
-            eyeSize = 0.22f,
-            eyeSpacing = 0.55f,
-            eyeLine = 0.55f,
-            furLength = 0.07f,
-            tuftCount = 18,
-            appendage = Appendage.ROUND_EARS,
-            feet = 2,
-            palette = Palette("cream", body = 0xFFF2E6D0.toInt(), tip = 0xFFFFF8EC.toInt(), eye = 0xFF2A2230.toInt(), eyeHighlight = 0xFFFFFFFF.toInt()),
+            crownHeight = 2.2f,
+            chinDepth = 0.75f,
+            ballWidth = 1.02f,
+            hairLength = 0.65f,
+            hairDensity = 0.8f,
+            hairCurl = 0.35f,
+            hairFrizz = 0.5f,
+            eyeSize = 0.54f,
+            eyeDistance = 2.0f,
+            eyeAngle = 34f,
+            pupilSize = 0.6f,
+            highlight = HighlightStyle.CLASSIC,
+            armLength = 1.55f,
+            armThickness = 0.14f,
+            handSize = 0.2f,
+            armAngle = 63f,
+            palette = Palettes.SOOT,
             temperament = Temperament(stiffness = 180f, damping = 0.45f, blinkMeanSec = 4f, saccadeRate = 0.4f, curiosity = 0.5f),
         )
     }
 }
 
-enum class Appendage { NONE, ROUND_EARS, SOFT_POINTY_EARS, ANTENNA, TINY_HORNS }
+/** Where the glints sit on the pupil. */
+enum class HighlightStyle {
+    /** One big glint upper-left, one small lower-right. */
+    CLASSIC,
+    /** CLASSIC plus a tiny third dot: extra sparkly. */
+    SPARKLE,
+    /** Two medium glints side by side. */
+    TWIN,
+}
 
-/** Colours as 0xAARRGGBB. Curated list only; random RGB makes ugly seeds. */
+/**
+ * Colours as 0xAARRGGBB. Curated list only; random RGB makes ugly seeds.
+ * [eyeWhite] is the big eye disc and [pupil] the dot inside it. Dark-haired palettes have light eye whites; the rare
+ * light-haired ones have dark "bead" eyes (eyeWhite dark too), so the eye always contrasts with the hair.
+ */
 data class Palette(
     val name: String,
-    val body: Int,
-    /** Fur tips. Lighter than the body for dark palettes so they stay visible next to the black cutout. */
+    val hair: Int,
+    /** Hair tips. Lighter than the hair for dark palettes so the ball reads on a dark wallpaper. */
     val tip: Int,
-    val eye: Int,
-    val eyeHighlight: Int,
+    val eyeWhite: Int,
+    val pupil: Int,
+    val highlight: Int,
 )
 
 /** Personality through timing. */
@@ -131,14 +189,27 @@ data class Temperament(
     )
 }
 
-/** The clamped parameter space from docs/research/02. Temperament ranges are judgement calls (see the table there). */
+/**
+ * The clamped parameter space, in hole radii and degrees. Tightened with the tuner's gallery: every combination of
+ * extremes still has the eyes clear of the hole (eyeDistance − eyeSize ≥ 1.18) and of each other
+ * (2·eyeDistance·sin(eyeAngle) − 2·eyeSize ≥ 0.33).
+ */
 object GenomeRanges {
-    val BODY_ASPECT = 0.85f..1.1f
-    val EYE_SIZE = 0.18f..0.28f
-    val EYE_SPACING = 0.45f..0.65f
-    val EYE_LINE = 0.50f..0.60f
-    val FUR_LENGTH = 0.04f..0.10f
-    val TUFT_COUNT = 12..24
+    val CROWN_HEIGHT = 1.9f..2.5f
+    val CHIN_DEPTH = 0.55f..0.95f
+    val BALL_WIDTH = 0.95f..1.1f
+    val HAIR_LENGTH = 0.45f..0.85f
+    val HAIR_DENSITY = 0.55f..1f
+    val HAIR_CURL = 0f..0.85f
+    val HAIR_FRIZZ = 0.1f..0.9f
+    val EYE_SIZE = 0.46f..0.62f
+    val EYE_DISTANCE = 1.8f..2.25f
+    val EYE_ANGLE = 26f..44f
+    val PUPIL_SIZE = 0.5f..0.68f
+    val ARM_LENGTH = 1.35f..1.8f
+    val ARM_THICKNESS = 0.12f..0.16f
+    val HAND_SIZE = 0.18f..0.23f
+    val ARM_ANGLE = 54f..72f
     /** Body jiggle spring, 1/s². √180 ≈ 13 rad/s ≈ 2 Hz wobble. */
     val STIFFNESS = 120f..260f
     /** Body jiggle damping ratio; < 1 bounces. */

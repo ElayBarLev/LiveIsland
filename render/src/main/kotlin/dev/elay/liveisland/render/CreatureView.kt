@@ -38,7 +38,7 @@ class CreatureView @JvmOverloads constructor(
             wake()
         }
 
-    /** False = shader-only fur. */
+    /** False = shader-only hair. */
     var drawStrands: Boolean
         get() = renderer.drawStrands
         set(value) {

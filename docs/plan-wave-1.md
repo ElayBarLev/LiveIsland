@@ -15,7 +15,7 @@ only** (no Canvas fallback renderer), **rules + quip bank** for the brain (no mo
 |---|---|
 | M0 Foundation | Done (`180ea1c`). The Kotlin tester hasn't been run on the 15R yet |
 | M1 `:core` v0 | Done (68 tests). Motion constants are untuned guesses, and the Hebrew quips need a native read |
-| M2 `:render` v0 + lab + gallery | Done, checked on the API 37 emulator (`scripts/setup-emulators.sh`, AVD `li-api37`). Fur-edge look at magnified size still needs work |
+| M2 `:render` v0 + lab + gallery | Done, checked on the API 37 emulator (`scripts/setup-emulators.sh`, AVD `li-api37`). Redesigned 30 Nov 2026: hair ball around the camera hole with eyes and tiny arms (see "Creature look" in decisions.md) |
 | M5 `:oem` v0 | Done. The ColorOS component names are unverified on ColorOS 17; onboarding wiring moves into M3 |
 | M3, M4, M6 | Not started |
 
@@ -23,7 +23,7 @@ only** (no Canvas fallback renderer), **rules + quip bank** for the brain (no mo
 
 ```
 :core      pure Kotlin/JVM, no Android. Genome, mood, physics, frame-rate state machine, brain. Unit-tested on the PC.
-:paint     pure Kotlin/JVM. CreaturePainter (shader body, strands, eyes) over the Gfx interface; creature.agsl resource.
+:paint     pure Kotlin/JVM. CreaturePainter (shader hair ball + hole, strands, eyes, arms) over the Gfx interface; creature.agsl.
 :render    Android library. AndroidGfx (Canvas + RuntimeShader), CreatureRenderer, CreatureView. Depends on :paint.
 :tuner     desktop dev tool (Skiko + Swing): the same painter on the PC, shader hot reload, headless snapshots.
 :platform  Android library. Foreground service, overlay host, signals, persistence, Live Updates. Plain Android APIs only.
@@ -59,9 +59,9 @@ skeleton and the `core` interfaces.
 
 | Package | First version |
 |---|---|
-| `seed` | `Genome.from(seed: Long)`: own small PRNG (PCG/SplitMix) so seeds are stable across JVMs. Maps to the clamped table in research/02 § "A seed maps into a clamped, curated parameter space" (body aspect, eye size/spacing/line, fur length, tuft count, appendage, feet, palette, temperament). Curated palette list with eye-contrast colours and the light-tip rule for soot-black seeds |
+| `seed` | `Genome.from(seed: Long)`: own small PRNG (PCG/SplitMix) so seeds are stable across JVMs. Maps to a clamped, curated space in the spirit of research/02 § "A seed maps into a clamped, curated parameter space", in hole radii: hair ball (crown height, chin depth, width), hair (length, density, curl, frizz), eyes (size, distance and angle from the hole, pupil size, highlight style), arms (length, thickness, hand size, shoulder angle), palette, temperament. `body.Anatomy` turns it into positions. Curated palette list (mostly soot/charcoal/ash/brown, rare light coats with bead eyes) with eye-contrast checks and the light-tip rule for dark coats |
 | `mood` | `MoodVector` (gazeX/Y, per-eye openness/squint/lids, tilt, bodySquash with area preservation, breathPhase, furAgitation). One target vector per mood from the mood table. Critically damped springs blend toward the target. `Blinker` (own timer, close 60–80 ms, open 100–150 ms, mean interval from temperament). `Saccades` (rate from temperament, never a held stare: "no leering") |
-| `physics` | DFTL in flat `FloatArray`s (SoA), 50–200 guide strands × 3–6 particles, `sDamp ≈ 0.9`. Fixed 60 Hz step with an accumulator and an interpolation alpha. Forces: gravity vector, −linear acceleration, finger velocity within radius R, spring back to the rest groom. Body centre/scale on an under-damped spring (jiggle). `isAtRest()` for SLEEP |
+| `physics` | DFTL in flat `FloatArray`s (SoA), 240 guide strands × 5 particles rooted on four rings across the hair ball (`HairGroom`: seeded length, scatter and curl), kept out of the hole, `sDamp ≈ 0.9`. Fixed 60 Hz step with an accumulator and an interpolation alpha. Forces: gravity vector, −linear acceleration, finger velocity within radius R, spring back to the rest groom. Body centre/scale on an under-damped spring (jiggle). `body.Arms`: two tiny arms, hands on springs toward a per-mood pose (wave, rub eyes, cover eyes, flail, reach for the finger…), elbows by two-bone IK. `isAtRest()` for SLEEP |
 | `frame` | `FrameStateMachine`: SLEEP / IDLE / ACTIVE / TOUCH / HIDDEN, with transitions from rest detection, touch, mood transitions and hide reasons. Output: target fps (0 / 30 / 60 / system boost), and whether the sim and sensors should run |
 | `brain` | `Signals` (aggregates only: battery %, charging, screen on, minutes since unlock, session length, minutes per app category in the last hour, local hour, power save, hide reasons). `Rules`: signals → mood + urgency, covering the research mood table except Petted/Annoyed (those come from touch). `ReactionLimiter`: global daily budget, per-mood cooldown, dismissal doubles that trigger's cooldown, snooze 1 h / today. `QuipBank`: Tracery-lite slots, weighted by mood, no-repeat window. ~10 lines per mood in **EN and HE**, stored as a resource file in `:core` |
 | `state` | `CreatureState` (seed, current mood, limiter counters, calibration offsets) with a dependency-free text encode/decode. I/O lives in `:platform` |
@@ -76,10 +76,10 @@ state round-trip.
 
 | Task | Notes |
 |---|---|
-| `creature.agsl` | SDF body: ellipse smooth-unioned (own `smin`, written fresh) with appendage capsules and foot nubs. Fuzzy edge: fbm of `(angle·K, d·freq)` along the normal → soft alpha, plus noise darkening as fake AO. `half` precision. Premultiplied output. Uniforms: genome params, palette, breath, squash, and a small array of rim offsets from the guide strands (check the uniform-array size AGSL accepts on the phone) |
-| `CreatureView` | Custom `View`. Draws one rect with the `RuntimeShader` paint, then strands via one `canvas.drawLines(FloatArray)`, then eyes on Canvas (rounded rects, lids via clip path, highlight). Runs the `:core` sim with a fixed step in `onDraw` and redraws with `postInvalidateOnAnimation` only when the state machine says so. Votes frame rate with `requestedFrameRate` / category on API 35+, and with nothing on 33–34 |
+| `creature.agsl` | No body: a hair ball (ellipse containing the hole) whose hair grows outward from the camera hole. A streaky dark mass with fake AO toward the hole, four layers of hashed hair locks for a noise-feathered silhouette (back layers darker, lighter tips), a faint rim glow for dark coats, and the black hole disc on top (never posed). `half` colour maths. Premultiplied output. Uniforms: ball, hair genes, palette, pose, mood fluff, and 24 rim offsets from the guide strands |
+| `CreatureView` | Custom `View`. Draws one rect with the `RuntimeShader` paint, then the arms and strands via batched `canvas.drawLines`, then eyes on Canvas (eye disc, pupil and glints, lids via clip path; ^ arcs when beaming). Runs the `:core` sim with a fixed step in `onDraw` and redraws with `postInvalidateOnAnimation` only when the state machine says so. Votes frame rate with `requestedFrameRate` / category on API 35+, and with nothing on 33–34 |
 | Touch | Boop (tap), poke (rapid taps → Annoyed), pet (slow stroke → Petted, fur combs along the stroke), drag |
-| `:app` Creature Lab | Seed field + random button, a button for each mood, sliders for strand count (0 / 200 / 500 / 1000), a live fps and frame-state readout. This is where fur gets tuned before the overlay exists |
+| `:app` Creature Lab | Seed field + random button, a button for each mood, strand count (0 / 120 / 240 / 480), real-size mirrors around a 9 dp and 7 dp hole, a live fps and frame-state readout. Tune the look in the desktop tuner (docs/tuner.md) first |
 | `:app` Seed Gallery | Renders seeds to bitmaps one at a time in a grid (not 200 live views). Long-press marks a reject, and rejects are exported via `adb pull` to tighten the `Genome` ranges |
 
 **Done when:** the lab shows a fluffy, blinking, breathing creature that jiggles on shake and combs under a finger, and
@@ -90,7 +90,7 @@ a 200-seed gallery has been reviewed once.
 | Task | Notes |
 |---|---|
 | `CreatureService` | Foreground service, type `specialUse` (`FOREGROUND_SERVICE_SPECIAL_USE` + the `<property>` explaining it). Started from the app (user-initiated). Its notification is a plain low-importance one, not a Live Update. Owns the overlay, the signal collectors, the brain tick and persistence |
-| `OverlayHost` interface + `AppOverlayHost` | `TYPE_APPLICATION_OVERLAY`, `FLAG_NOT_FOCUSABLE`, `PixelFormat.TRANSLUCENT`, window sized to the creature (~320 px) so touches outside pass through. Anchor: the cutout bounding rect from `WindowManager.currentWindowMetrics` insets, then **below the status bar** (an app overlay can't draw over it, per research/01 § overlay path). Manual x/y/scale calibration persisted in `CreatureState` |
+| `OverlayHost` interface + `AppOverlayHost` | `TYPE_APPLICATION_OVERLAY`, `FLAG_NOT_FOCUSABLE`, `PixelFormat.TRANSLUCENT`, window sized to the creature (~320 px) so touches outside pass through. Anchor: the cutout bounding rect from `WindowManager.currentWindowMetrics` insets, then **below the status bar** (an app overlay can't draw over it, per research/01 § overlay path). Manual x/y/scale calibration persisted in `CreatureState`. **Open:** the hair-ball look is centred *on* the hole (`CreatureRenderer.layoutHole`), so its top half lives in the status bar. Find out on ColorOS 17 how much of it an app overlay may draw there; otherwise it needs the wave-2 accessibility host |
 | `:app` Calibration screen | Drag/nudge the creature into place against the real punch-hole |
 | Signals | No permission needed: screen on/off + `USER_PRESENT` receivers, battery sticky intent, `PowerManager.isPowerSaveMode`, `getCurrentThermalStatus`, DND via `currentInterruptionFilter`, calls via `AudioManager.mode` (no phone permission), sensors (`TYPE_GRAVITY`, `TYPE_LINEAR_ACCELERATION`, registered only when the frame state allows). Usage Access: `UsageStatsManager.queryEvents` polled every few minutes → foreground package → `ApplicationInfo.category` → **minutes per category only**. Package names are dropped after categorising |
 | Hide | HIDDEN when: screen off, power save, thermal ≥ severe, DND, in call, and fullscreen. **Fullscreen detection from an overlay is unverified on ColorOS.** First try: watch the status-bar visibility in the overlay window's `WindowInsets`. Verify on the phone and fall back to the foreground-package category (GAME/VIDEO) if it doesn't work |

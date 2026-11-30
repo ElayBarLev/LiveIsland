@@ -13,13 +13,19 @@ fun main(argv: Array<String>) {
         println(USAGE)
         return
     }
-    if ("snapshot" in args) {
+    val headless = listOf("snapshot", "montage", "moods", "closeup").firstOrNull { it in args }
+    if (headless != null) {
         System.setProperty("java.awt.headless", "true")
-        snapshot(args)
+        when (headless) {
+            "snapshot" -> snapshot(args)
+            "montage" -> Sheets.montage(args)
+            "moods" -> Sheets.moods(args)
+            else -> Sheets.closeup(args)
+        }
         return
     }
     SwingUtilities.invokeLater {
-        val window = TunerWindow(initialSeed = args["seed"]?.toLong() ?: 1L)
+        val window = TunerWindow(initialSeed = args["seed"]?.toLong() ?: 1L, startContext = args["context"]?.let(Wallpaper::parse))
         window.show()
         args["window-shot"]?.let { window.screenshotAndExit(java.io.File(it), args["after"]?.toFloat() ?: 5f) }
     }
@@ -46,12 +52,20 @@ private val USAGE = """
     Usage: ./gradlew :tuner:run [--args="..."]
       (no args)                 open the tuner window
       --seed N                  start at seed N
+      --context dark            start in phone-context mode (light, dark, busy)
       --window-shot out.png     open the window, save what it drew after --after 5 s, and exit (self-check)
       --snapshot out.png        render headlessly and exit; relative paths resolve against the repo root
         --time 2.5              seconds to simulate first (default 2.5)
         --size 800 | 1080x940   image size in px (default 800)
         --mood happy            any Mood (default content)
-        --strands 96            guide strands; 0 = shader-only fur
+        --strands 240           guide strands; 0 = shader-only hair
         --bg black              black, grey, white, wallpaper
+        --gravity 30            tilt gravity by this many degrees
+        --context dark          phone context instead: light, dark or busy wallpaper, 1:1 phone px
+          --density 3           phone px per dp
+          --height 120          strip height in dp
         --shader path.agsl      use this shader file instead of the bundled one
+      --montage out.png         16 seeds in phone context (--from 1 --count 16 --cols 4 --density 3)
+      --moods out.png           every mood of --seed N, mid-gesture (--context for 1:1 phone px, --bg grey)
+      --closeup out.png         one creature magnified (--seed N --size 1000 --bg grey --mood content)
 """.trimIndent()

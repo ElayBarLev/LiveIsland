@@ -1,5 +1,6 @@
 package dev.elay.liveisland.tuner
 
+import dev.elay.liveisland.core.seed.EyeStyle
 import dev.elay.liveisland.core.seed.Genome
 import dev.elay.liveisland.core.seed.GenomeRanges
 import dev.elay.liveisland.core.seed.HighlightStyle
@@ -78,6 +79,7 @@ object GenomeFields {
             "    temperament = Temperament(stiffness = ${f(t.stiffness)}, damping = ${f(t.damping)}, " +
                 "blinkMeanSec = ${f(t.blinkMeanSec)}, saccadeRate = ${f(t.saccadeRate)}, curiosity = ${f(t.curiosity)}),",
         )
+        appendLine("    eyeStyle = EyeStyle.${g.eyeStyle.name},")
         append(")")
     }
 
@@ -93,4 +95,5 @@ object GenomeFields {
     private fun f(v: Float) = "${v}f"
 
     val HIGHLIGHTS = HighlightStyle.entries
+    val EYE_STYLES = EyeStyle.entries
 }

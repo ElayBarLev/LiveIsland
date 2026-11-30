@@ -33,6 +33,25 @@ class Offscreen(shaderSource: String = CreaturePainter.shaderSource()) {
     }
 
     /**
+     * Draws [creature] (already simulated, not stepped here) with the hole centre at ([holeX], [holeY]) px and
+     * [scale] px per hole radius, e.g. a magnified crop around the eyes.
+     */
+    fun renderAt(creature: Creature, width: Int, height: Int, background: Background, holeX: Float, holeY: Float, scale: Float, timeSec: Float, drawStrands: Boolean = true): Image {
+        painter.timeSec = timeSec
+        painter.drawStrands = drawStrands
+        painter.bind(creature)
+        val surface = Surface.makeRasterN32Premul(width, height)
+        val canvas = surface.canvas
+        background.draw(canvas, 0f, 0f, width.toFloat(), height.toFloat())
+        gfx.canvas = canvas
+        painter.layoutHole(holeX, holeY, scale)
+        painter.drawLaidOut(width, height)
+        val image = surface.makeImageSnapshot()
+        surface.close()
+        return image
+    }
+
+    /**
      * Draws [creature] (already simulated) into a phone-context crop at 1:1 phone pixels: the crop's top is the top of
      * the screen and the hole sits at the crop's horizontal centre. [widthDp] = the full screen width shows the
      * whole status bar.

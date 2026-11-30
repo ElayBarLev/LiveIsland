@@ -13,13 +13,14 @@ fun main(argv: Array<String>) {
         println(USAGE)
         return
     }
-    val headless = listOf("snapshot", "montage", "moods", "closeup").firstOrNull { it in args }
+    val headless = listOf("snapshot", "montage", "moods", "closeup", "eyes-sheet").firstOrNull { it in args }
     if (headless != null) {
         System.setProperty("java.awt.headless", "true")
         when (headless) {
             "snapshot" -> snapshot(args)
             "montage" -> Sheets.montage(args)
             "moods" -> Sheets.moods(args)
+            "eyes-sheet" -> EyeSheets.run(args)
             else -> Sheets.closeup(args)
         }
         return
@@ -68,4 +69,7 @@ private val USAGE = """
       --montage out.png         16 seeds in phone context (--from 1 --count 16 --cols 4 --density 3)
       --moods out.png           every mood of --seed N, mid-gesture (--context for 1:1 phone px, --bg grey)
       --closeup out.png         one creature magnified (--seed N --size 1000 --bg grey --mood content)
+      --eyes-sheet out.png      every eye style × face: out.png magnified, out-dark/-light.png at 1:1 phone px,
+                                out-coats.png per coat (--seed 7 --palette soot --styles a,b --coats soot,cocoa,fog
+                                --coat-styles a,b)
 """.trimIndent()

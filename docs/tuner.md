@@ -30,7 +30,8 @@ No body: the camera hole is the body. Body space is centred on the hole with the
 creature scales with the calibrated cutout. `core/.../body/Anatomy` turns the `Genome` into positions: a hair ball
 (an ellipse containing the hole, hanging a little below it), two eyes in the hair below the hole, two shoulders inside
 the hair at the lower sides. The shader draws the hair mass, the hair-lock silhouette and the black hole disc;
-`CreaturePainter` adds the arms, the visible DFTL strands (four rings of roots, `HairGroom`) and the eyes. The arms
+`CreaturePainter` adds the arms, the visible DFTL strands (four rings of roots, `HairGroom`) and calls `EyePainter` for
+the eyes (one of several `EyeStyle`s, research/eyes.md). The arms
 (`body/Arms`) are hands on springs toward a per-mood pose with two-bone IK for the elbows.
 
 ## Window
@@ -50,7 +51,8 @@ Side panel:
 - **Seed**: type and Enter, ◀ ▶, Random. **Copy genome** puts a Kotlin `Genome(...)` literal of the current
   (overridden) genome on the clipboard and prints it to the console. **Keep overrides across seeds** carries your
   overrides to the next seed.
-- **Genome**: a slider for every `Genome` field, plus palette and highlight-style pickers. Each row shows the seeded
+- **Genome**: a slider for every `Genome` field, plus palette, highlight-style and eye-style pickers (the eye style
+  stays when you change seeds, so you can compare styles across creatures). Each row shows the seeded
   value and has ↺ (reset to seed). The value turns blue when overridden and orange when it's outside the range seeds
   can produce (`GenomeRanges`; sliders go half a range past each end). Any change rebuilds the `Creature`, which
   keeps the mood, gravity and hidden state.
@@ -111,6 +113,7 @@ Contact sheets, also headless:
 | `--montage out.png [--from 1] [--count 16] [--cols 4] [--density 3]` | seeds in phone context at 1:1 phone pixels, cycling dark, light and busy wallpapers |
 | `--moods out.png [--seed 7] [--context]` | every mood of one seed, caught mid-gesture (eyes and arms); magnified on `--bg grey`, or at 1:1 phone pixels |
 | `--closeup out.png [--seed 7] [--size 1000] [--bg grey] [--mood happy]` | one creature magnified |
+| `--eyes-sheet out.png [--seed 7] [--palette soot] [--styles a,b] [--coats soot,cocoa,fog] [--coat-styles a,b]` | every `EyeStyle` × face: `out.png` magnified, `out-dark.png`/`out-light.png` at 1:1 phone px, `out-coats.png` per coat (see research/eyes.md) |
 
 Relative paths resolve against the repo root (`:tuner:run` runs there), so use a path outside the repo or delete
 the file afterwards.
@@ -120,7 +123,7 @@ the file afterwards.
 
 ## Adding drawing
 
-Put new drawing in `CreaturePainter` against `Gfx`. `layout` fits the creature into a rect (the same frame,
+Put new drawing in `CreaturePainter` against `Gfx` (eye drawing goes in `EyePainter`). `layout` fits the creature into a rect (the same frame,
 `FRAME_W` × `FRAME_H` hole radii, for every seed); `layoutHole` puts the hole at a known pixel position and radius. If it needs a new primitive, add the smallest call to `Gfx` and
 implement it in both `AndroidGfx` and `SkiaGfx` with the same `android.graphics.Canvas` semantics. The painter must
 not allocate per frame, because it runs on the phone's UI thread every frame.

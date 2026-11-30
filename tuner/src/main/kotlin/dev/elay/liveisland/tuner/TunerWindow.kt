@@ -4,6 +4,7 @@ import dev.elay.liveisland.core.Creature
 import dev.elay.liveisland.core.TouchInput
 import dev.elay.liveisland.core.mood.Mood
 import dev.elay.liveisland.core.seed.Genome
+import dev.elay.liveisland.core.seed.EyeStyle
 import dev.elay.liveisland.core.seed.HighlightStyle
 import dev.elay.liveisland.core.seed.Palette
 import dev.elay.liveisland.core.seed.Palettes
@@ -82,6 +83,8 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
     private val numberOverrides = HashMap<String, Float>()
     private var paletteOverride: Palette? = null
     private var highlightOverride: HighlightStyle? = null
+    /** Unlike the other overrides, the eye style stays when the seed changes, so you can compare styles across seeds. */
+    private var eyeStyleOverride: EyeStyle? = null
     private var genome = seedGenome
     private var strands = Creature.DEFAULT_STRANDS
     private var shaderOnly = false
@@ -146,6 +149,8 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
     private lateinit var highlightBox: JComboBox<HighlightStyle>
     private lateinit var paletteSeeded: JLabel
     private lateinit var highlightSeeded: JLabel
+    private lateinit var eyeStyleBox: JComboBox<EyeStyle>
+    private lateinit var eyeStyleSeeded: JLabel
     private val keepOverrides = JCheckBox("Keep overrides across seeds")
     private val gallery = Gallery()
 
@@ -228,6 +233,7 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
         for (f in GenomeFields.NUMBERS) numberOverrides[f.label]?.let { g = f.set(g, it) }
         paletteOverride?.let { g = g.copy(palette = it) }
         highlightOverride?.let { g = g.copy(highlight = it) }
+        eyeStyleOverride?.let { g = g.copy(eyeStyle = it) }
         return g
     }
 
@@ -567,6 +573,16 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
             syncControls()
         }
         p.add(choiceRow("highlight", highlightBox, highlightSeeded) { highlightOverride = null })
+        eyeStyleBox = JComboBox(GenomeFields.EYE_STYLES.toTypedArray())
+        eyeStyleSeeded = JLabel()
+        eyeStyleBox.addActionListener {
+            if (syncing) return@addActionListener
+            val e = eyeStyleBox.selectedItem as EyeStyle
+            eyeStyleOverride = if (e == seedGenome.eyeStyle) null else e
+            rebuild()
+            syncControls()
+        }
+        p.add(choiceRow("eyes", eyeStyleBox, eyeStyleSeeded) { eyeStyleOverride = null })
 
         p.add(section("Mood"))
         val moods = JPanel(GridLayout(0, 4, 4, 4))
@@ -681,6 +697,7 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
         numberOverrides.clear()
         paletteOverride = null
         highlightOverride = null
+        eyeStyleOverride = null
         rebuild()
         syncControls()
     }
@@ -707,6 +724,9 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
         highlightBox.selectedItem = genome.highlight
         highlightSeeded.text = "seed: ${seedGenome.highlight}"
         highlightSeeded.foreground = if (highlightOverride != null) OVERRIDDEN else Color.GRAY
+        eyeStyleBox.selectedItem = genome.eyeStyle
+        eyeStyleSeeded.text = "seed: ${seedGenome.eyeStyle} (kept across seeds)"
+        eyeStyleSeeded.foreground = if (eyeStyleOverride != null) OVERRIDDEN else Color.GRAY
         syncing = false
     }
 
@@ -796,7 +816,7 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
             append("body sx %.3f sy %.3f tilt %+.3f  hair lift %+.2f agit %.2f  arms ${c.arms.pose}\n".format(
                 Locale.ROOT, c.body.scaleX, c.body.scaleY, c.body.tilt, f.furLift, f.furAgitation))
             val g = c.genome
-            append("seed=${g.seed} palette=${g.palette.name} highlight=${g.highlight}  step %.3f ms  paint %.2f ms (CPU)\n".format(Locale.ROOT, stepMs, drawMs))
+            append("seed=${g.seed} palette=${g.palette.name} highlight=${g.highlight} eyes=${g.eyeStyle}  step %.3f ms  paint %.2f ms (CPU)\n".format(Locale.ROOT, stepMs, drawMs))
             append("crown=%.2f chin=%.2f width=%.2f hair=%.2f dens=%.2f curl=%.2f frizz=%.2f\n".format(
                 Locale.ROOT, g.crownHeight, g.chinDepth, g.ballWidth, g.hairLength, g.hairDensity, g.hairCurl, g.hairFrizz))
             append("eye=%.2f dist=%.2f angle=%.0f pupil=%.2f arm=%.2f/%.3f hand=%.2f at %.0f°".format(

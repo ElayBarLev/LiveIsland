@@ -1,8 +1,6 @@
 package dev.elay.liveisland.paint
 
 import dev.elay.liveisland.core.Creature
-import dev.elay.liveisland.core.body.Anatomy
-import dev.elay.liveisland.core.seed.HighlightStyle
 import dev.elay.liveisland.core.seed.Palettes
 import kotlin.math.PI
 import kotlin.math.abs
@@ -16,7 +14,7 @@ import kotlin.math.sqrt
 
 /**
  * Draws one [Creature] through a [Gfx]: the shader (hair mass + the black hole), the tiny arms, the guide strands in
- * a few batched `drawLines` calls, then the eyes. This is the only creature drawing code; Android
+ * a few batched `drawLines` calls, then the eyes ([EyePainter]). This is the only creature drawing code; Android
  * (`CreatureRenderer`) and the desktop tuner both call it, so what the tuner shows is what the phone draws.
  *
  * Body space is centred on the camera hole with the hole radius as unit ([Creature]); [scale] is pixels per hole
@@ -28,7 +26,7 @@ import kotlin.math.sqrt
  */
 class CreaturePainter(private val gfx: Gfx) {
 
-    private val clip = gfx.newPath()
+    private val eyes = EyePainter(gfx)
 
     private var creature: Creature? = null
     private var innerLines = FloatArray(0)
@@ -53,10 +51,6 @@ class CreaturePainter(private val gfx: Gfx) {
     private var armColor = 0
     private var armRimColor = 0
     private var handGlint = 0
-    private var socketColor = 0
-    private var whiteShade = 0
-    private var irisColor = 0
-    private var closedColor = 0
     private var darkCoat = true
 
     /** False = shader-only hair (the strands still bend the shader's silhouette). */
@@ -112,10 +106,7 @@ class CreaturePainter(private val gfx: Gfx) {
         armColor = if (darkCoat) mixColor(p.hair, p.tip, 0.18f) else mixColor(p.hair, 0xFF000000.toInt(), 0.35f)
         armRimColor = withAlpha(p.tip, if (darkCoat) 0.55f else 0f)
         handGlint = withAlpha(p.tip, 0.35f)
-        socketColor = withAlpha(mixColor(p.hair, 0xFF000000.toInt(), 0.5f), 0.7f)
-        whiteShade = mixColor(p.eyeWhite, p.hair, 0.22f)
-        irisColor = mixColor(p.pupil, p.eyeWhite, if (Palettes.hasLightEyes(p)) 0.2f else 0.08f)
-        closedColor = if (Palettes.hasLightEyes(p)) p.eyeWhite else p.pupil
+        eyes.bind(g, darkCoat)
     }
 
     /** Fits the creature (any genome, any pose) into [width]×[height]; the same frame for every seed. */
@@ -188,7 +179,7 @@ class CreaturePainter(private val gfx: Gfx) {
         gfx.rotate(pose.tilt * RAD_TO_DEG)
         gfx.scale(pose.scaleX, pose.scaleY)
         gfx.translate(-pose.pivotX, -pose.pivotY)
-        drawEyes(c)
+        eyes.draw(c)
         gfx.restoreToCount(save)
 
         if (handsOverEyes) drawArms(c)
@@ -398,99 +389,6 @@ class CreaturePainter(private val gfx: Gfx) {
         return centerY + (p.pivotY + p.offsetY + qx * poseSin + qy * poseCos) * scale
     }
 
-    /** Eyes in body space (the Gfx already carries the pose). The screen-left eye uses `leftOpen`. */
-    private fun drawEyes(c: Creature) {
-        val a: Anatomy = c.anatomy
-        val g = c.genome
-        val p = g.palette
-        val f = c.face
-        val r = a.eyeRadius * f.eyeScale.coerceIn(0.6f, 1.5f)
-        val rx = r * 0.94f
-        val ry = r * 1.04f
-        val squint = f.squint.coerceIn(0f, 1f)
-        val lower = (f.lowerLid + 0.35f * squint).coerceIn(0f, 1f)
-        val lidAngle = f.lidAngle.coerceIn(-1f, 1f)
-        val gazeX = f.gazeX.coerceIn(-1f, 1f)
-        val gazeY = f.gazeY.coerceIn(-1f, 1f)
-        val pr = r * g.pupilSize
-
-        for (side in SIDES) {
-            val open = (if (side < 0) f.leftOpen else f.rightOpen).coerceIn(0f, 1.25f)
-            val cx = side * a.eyeX + gazeX * r * 0.08f
-            val cy = a.eyeY + gazeY * r * 0.06f
-            val bottom = cy + ry
-            // The upper lid comes down; the bottom edge stays put.
-            val eh = 2f * ry * open * (1f - 0.45f * squint)
-            if (eh < 2f * ry * 0.16f) {
-                // Closed: a soft curved line, light on dark coats.
-                val ly = bottom - ry * 0.75f
-                gfx.strokeArc(cx - rx * 0.85f, ly - ry * 0.45f, cx + rx * 0.85f, ly + ry * 0.45f, 15f, 150f, r * 0.17f, closedColor)
-                continue
-            }
-            if (lower > HAPPY_LOWER) {
-                // Beaming: a thick ^ arc instead of a sliced disc, fading in over the last stretch of the lower lid.
-                val k = ((lower - HAPPY_LOWER) / (1f - HAPPY_LOWER)).coerceIn(0f, 1f)
-                val ly = cy + ry * 0.2f
-                val w = r * (0.2f + 0.08f * k)
-                gfx.strokeArc(cx - rx * 0.8f, ly - ry * 0.7f, cx + rx * 0.8f, ly + ry * 0.7f, 200f, 140f, w * 1.5f, socketColor)
-                gfx.strokeArc(cx - rx * 0.8f, ly - ry * 0.7f, cx + rx * 0.8f, ly + ry * 0.7f, 200f, 140f, w, closedColor)
-                continue
-            }
-            val top = bottom - eh
-
-            val save = gfx.save()
-            // Upper lid: a straight line; + lidAngle raises the inner corner (worried), − lowers it (annoyed).
-            val lidY = top + (if (lidAngle != 0f) eh * 0.26f * abs(lidAngle) else 0f)
-            val slope = 0.55f * lidAngle * side // y change per unit x, toward the outer side
-            clip.rewind()
-            clip.moveTo(cx - 3f * r, lidY - slope * 3f * r)
-            clip.lineTo(cx + 3f * r, lidY + slope * 3f * r)
-            clip.lineTo(cx + 3f * r, cy - 4f * r)
-            clip.lineTo(cx - 3f * r, cy - 4f * r)
-            clip.close()
-            gfx.clipPath(clip, outside = true)
-            // Lower lid: an oval rising from below turns the eye into a ^ crescent.
-            if (lower > 0.01f) {
-                val oy = bottom + eh * (0.95f - 0.85f * lower)
-                clip.rewind()
-                clip.addOval(cx - rx * 1.6f, oy - eh * 0.8f, cx + rx * 1.6f, oy + eh * 0.8f)
-                gfx.clipPath(clip, outside = true)
-            }
-            // A soft socket so the eye sits in the hair, then the eye disc with a lid shadow along its top.
-            gfx.fillOval(cx - rx * 1.14f, cy - ry * 1.12f, cx + rx * 1.14f, cy + ry * 1.16f, socketColor)
-            gfx.fillOval(cx - rx, cy - ry, cx + rx, cy + ry, whiteShade)
-            clip.rewind()
-            clip.addOval(cx - rx, cy - ry, cx + rx, cy + ry)
-            gfx.clipPath(clip, outside = false)
-            gfx.fillOval(cx - rx * 0.99f, cy - ry * 0.86f, cx + rx * 0.99f, cy + ry * 1.12f, p.eyeWhite)
-
-            // Pupil follows the gaze, with a lighter iris crescent along its bottom for gloss.
-            val travel = r - pr
-            val pcx = cx + gazeX * travel * 0.8f
-            val pcy = cy + gazeY * travel * 0.7f + r * 0.05f
-            gfx.fillCircle(pcx, pcy, pr, irisColor)
-            gfx.fillCircle(pcx, pcy - pr * 0.12f, pr * 0.9f, p.pupil)
-            val hs = (eh / (2f * ry)).coerceIn(0.5f, 1f)
-            val hl = p.highlight
-            when (g.highlight) {
-                HighlightStyle.CLASSIC -> {
-                    gfx.fillCircle(pcx - pr * 0.36f, pcy - pr * 0.38f, pr * 0.36f * hs, hl)
-                    gfx.fillCircle(pcx + pr * 0.42f, pcy + pr * 0.36f, pr * 0.15f * hs, hl)
-                }
-                HighlightStyle.SPARKLE -> {
-                    gfx.fillCircle(pcx - pr * 0.34f, pcy - pr * 0.36f, pr * 0.33f * hs, hl)
-                    gfx.fillCircle(pcx + pr * 0.42f, pcy + pr * 0.34f, pr * 0.15f * hs, hl)
-                    gfx.fillCircle(pcx + pr * 0.22f, pcy - pr * 0.58f, pr * 0.09f * hs, hl)
-                }
-                HighlightStyle.TWIN -> {
-                    gfx.fillCircle(pcx - pr * 0.42f, pcy - pr * 0.3f, pr * 0.26f * hs, hl)
-                    gfx.fillCircle(pcx + pr * 0.08f, pcy - pr * 0.48f, pr * 0.2f * hs, hl)
-                }
-            }
-            gfx.restoreToCount(save)
-        }
-    }
-
     companion object {
         /** Uniform array length in creature.agsl; keep in sync. */
         const val RIM_BUCKETS = 24
@@ -512,12 +410,9 @@ class CreaturePainter(private val gfx: Gfx) {
         private const val OUTER_DEPTH = 0.8f
         private const val STRAND_WIDTH = 0.045f
         private const val ARM_SEGS = 8
-        /** Lower lid above this: the eye is drawn as a ^ arc. */
-        private const val HAPPY_LOWER = 0.8f
 
         private const val TAU = (2 * PI).toFloat()
         private const val RAD_TO_DEG = (180 / PI).toFloat()
-        private val SIDES = floatArrayOf(-1f, 1f)
 
         @Volatile private var source: String? = null
 

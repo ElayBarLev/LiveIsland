@@ -2,6 +2,7 @@ package dev.elay.liveisland.tuner
 
 import dev.elay.liveisland.paint.Gfx
 import dev.elay.liveisland.paint.GfxPath
+import org.jetbrains.skia.BlendMode
 import org.jetbrains.skia.Canvas
 import org.jetbrains.skia.ClipMode
 import org.jetbrains.skia.Paint
@@ -12,6 +13,7 @@ import org.jetbrains.skia.PathDirection
 import org.jetbrains.skia.Rect
 import org.jetbrains.skia.RuntimeEffect
 import org.jetbrains.skia.RuntimeShaderBuilder
+import org.jetbrains.skia.VertexMode
 
 /**
  * [Gfx] over a Skiko [Canvas]: the same creature.agsl source compiled with [RuntimeEffect.makeForShader]
@@ -34,6 +36,7 @@ class SkiaGfx(source: String) : Gfx {
     private val colorUniforms = HashSet<String>()
 
     private val bodyPaint = Paint()
+    private val vertexPaint = Paint().apply { color = 0xFFFFFFFF.toInt() }
     private val fill = Paint().apply { isAntiAlias = true }
     private val stroke = Paint().apply {
         isAntiAlias = true
@@ -131,6 +134,21 @@ class SkiaGfx(source: String) : Gfx {
             canvas.drawLine(points[i], points[i + 1], points[i + 2], points[i + 3], stroke)
             i += 4
         }
+    }
+
+    override fun drawTriangles(
+        positions: FloatArray, colors: IntArray, firstVertex: Int, vertexCount: Int, indices: ShortArray, indexCount: Int,
+    ) {
+        // Skiko takes whole arrays, so slice (desktop only; allocation is fine here).
+        canvas.drawVertices(
+            VertexMode.TRIANGLES,
+            positions.copyOfRange(firstVertex * 2, (firstVertex + vertexCount) * 2),
+            colors.copyOfRange(firstVertex, firstVertex + vertexCount),
+            null,
+            indices.copyOf(indexCount),
+            BlendMode.MODULATE,
+            vertexPaint,
+        )
     }
 
     override fun fillOval(left: Float, top: Float, right: Float, bottom: Float, argb: Int) {

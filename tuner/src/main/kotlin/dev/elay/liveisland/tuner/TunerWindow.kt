@@ -2,6 +2,7 @@ package dev.elay.liveisland.tuner
 
 import dev.elay.liveisland.core.Creature
 import dev.elay.liveisland.core.TouchInput
+import dev.elay.liveisland.core.body.HoleShape
 import dev.elay.liveisland.core.mood.Mood
 import dev.elay.liveisland.core.seed.Genome
 import dev.elay.liveisland.core.seed.EyeStyle
@@ -20,8 +21,9 @@ import java.awt.CardLayout
 import java.awt.Color
 import java.awt.Cursor
 import java.awt.Dimension
-import java.awt.FlowLayout
 import java.awt.Font
+import java.awt.GridBagConstraints
+import java.awt.GridBagLayout
 import java.awt.GridLayout
 import java.awt.KeyboardFocusManager
 import java.awt.Toolkit
@@ -37,7 +39,6 @@ import java.util.Locale
 import javax.imageio.ImageIO
 import javax.swing.BorderFactory
 import javax.swing.Box
-import javax.swing.BoxLayout
 import javax.swing.ImageIcon
 import javax.swing.JButton
 import javax.swing.JCheckBox
@@ -56,6 +57,7 @@ import javax.swing.SwingConstants
 import javax.swing.SwingUtilities
 import javax.swing.Timer
 import javax.swing.WindowConstants
+import javax.swing.text.DefaultCaret
 import javax.swing.text.JTextComponent
 import kotlin.math.PI
 import kotlin.math.cos
@@ -67,7 +69,7 @@ import kotlin.random.Random
  * The tuner window: a magnified creature (mouse = finger) plus real-size previews on a [SkiaLayer], and a Swing side
  * panel for seed, genome overrides, mood, strands, background, time and the shader. Everything runs on the EDT.
  */
-class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
+class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null, private val windowSize: Dimension = Dimension(1400, 950)) {
 
     // --- shader ----------------------------------------------------------------------------------------------
     private val shaderFile: File? = System.getProperty("liveisland.shader")?.let(::File)?.takeIf { it.isFile }
@@ -86,8 +88,15 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
     /** Unlike the other overrides, the eye style stays when the seed changes, so you can compare styles across seeds. */
     private var eyeStyleOverride: EyeStyle? = null
     private var genome = seedGenome
-    private var strands = Creature.DEFAULT_STRANDS
-    private var shaderOnly = false
+    private var children = CreaturePainter.DEFAULT_CHILDREN
+    private var showGuides = false
+    // The island: on = the hole is a pill of these dimensions (hole radii), animated by the creature.
+    private var islandOn = false
+    private var pillHalf = HoleShape.TYPICAL_ISLAND_HALF_LENGTH
+    private var pillRadius = HoleShape.TYPICAL_ISLAND_RADIUS
+    private var pillOffset = 0f
+    /** Extra half-width the main view fits (eases toward the pill's extent so the view zooms smoothly). */
+    private var fitExtra = 0f
     private lateinit var creature: Creature
     private var hidden = false
 
@@ -141,7 +150,9 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
     private val layer = SkiaLayer()
     private val cards = JPanel(CardLayout())
     private val seedField = JTextField(10)
-    private val readout = JTextArea(9, 40)
+    private val readout = JTextArea(11, 40)
+    private lateinit var sideColumn: ScrollColumn
+    private lateinit var sideScroll: JScrollPane
     private val status = JLabel(" ")
     private var syncing = false
     private val numberRows = ArrayList<NumberRow>()
@@ -189,16 +200,12 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
         cards.add(gallery.panel, "gallery")
 
         val side = buildPanel()
-        val scroll = JScrollPane(side).apply {
-            verticalScrollBar.unitIncrement = 16
-            preferredSize = Dimension(440, 900)
-            border = BorderFactory.createEmptyBorder()
-        }
+        sideScroll = ScrollColumn.scrollPane(side, SIDE_WIDTH)
         frame.defaultCloseOperation = WindowConstants.EXIT_ON_CLOSE
         frame.contentPane.layout = BorderLayout()
         frame.contentPane.add(cards, BorderLayout.CENTER)
-        frame.contentPane.add(scroll, BorderLayout.EAST)
-        frame.setSize(1400, 950)
+        frame.contentPane.add(sideScroll, BorderLayout.EAST)
+        frame.setSize(windowSize.width, windowSize.height)
         frame.setLocationRelativeTo(null)
         frame.isVisible = true
         layer.needRedraw()
@@ -207,7 +214,12 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
         if (shaderFile != null) Timer(300) { pollShader() }.start()
     }
 
-    /** Self-check: after [afterSec], save what the window's SkiaLayer drew to [out], print the render API and exit. */
+    /**
+     * Self-check: after [afterSec], save what the window's SkiaLayer drew to [out], print the render API and exit.
+     * Also saves the side panel: `-panel-top.png` (the visible part, scrolled to the top after the readout has
+     * updated a few times, to prove it stays there), `-panel-bottom.png` (scrolled to the end) and `-panel-full.png`
+     * (the whole column at its real height, to spot clipped rows).
+     */
     fun screenshotAndExit(out: File, afterSec: Float) {
         Timer((afterSec * 1000).toInt()) {
             val bitmap = layer.screenshot()
@@ -221,6 +233,36 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
             println("Wrote ${out.absolutePath} (${bitmap.width}x${bitmap.height}); ${layer.renderInfo.lines().firstOrNull()}")
             updateReadout()
             println(readout.text)
+            panelShots(out)
+        }.apply { isRepeats = false }.start()
+    }
+
+    private fun panelShots(out: File) {
+        val base = out.absolutePath.removeSuffix(".png")
+        val bar = sideScroll.verticalScrollBar
+        fun save(c: JComponent, w: Int, h: Int, suffix: String) {
+            val img = java.awt.image.BufferedImage(w.coerceAtLeast(1), h.coerceAtLeast(1), java.awt.image.BufferedImage.TYPE_INT_RGB)
+            val g = img.createGraphics()
+            c.paint(g)
+            g.dispose()
+            ImageIO.write(img, "png", File("$base-$suffix.png"))
+            println("Wrote $base-$suffix.png (${img.width}x${img.height})")
+        }
+        bar.value = 0
+        // Let the 4 Hz readout update a few times: the panel must stay scrolled to the top.
+        Timer(1200) {
+            val stayed = bar.value
+            save(sideScroll, sideScroll.width, sideScroll.height, "panel-top")
+            bar.value = bar.maximum
+            sideScroll.validate()
+            save(sideScroll, sideScroll.width, sideScroll.height, "panel-bottom")
+            val col = sideColumn
+            save(col, col.width, col.preferredSize.height.also { col.setSize(col.width, it); col.validate() }, "panel-full")
+            println(
+                "panel: frame ${frame.width}x${frame.height}, viewport ${sideScroll.viewport.width}x${sideScroll.viewport.height}, " +
+                    "column ${col.width}x${col.preferredSize.height}, scroll after readout updates = $stayed (want 0), " +
+                    "max ${bar.maximum - bar.visibleAmount}, h-scroll ${sideScroll.horizontalScrollBar.isVisible}",
+            )
             kotlin.system.exitProcess(0)
         }.apply { isRepeats = false }.start()
     }
@@ -241,13 +283,15 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
     private fun rebuild() {
         val mood = if (::creature.isInitialized) creature.baseMood else Mood.CONTENT
         genome = currentGenome()
-        creature = Creature(genome, strandCount = strands).also {
+        creature = Creature(genome).also {
             it.setMood(mood)
             it.setHidden(hidden)
+            if (islandOn) it.setHoleShape(pillHalf, pillOffset, pillRadius, animate = false)
         }
         applyGravity()
+        painter.childCount = children
+        painter.showGuides = showGuides
         painter.bind(creature)
-        painter.drawStrands = !shaderOnly
         fingerDown = false
     }
 
@@ -266,6 +310,13 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
     private fun applyGravity() {
         creature.setGravity((STANDARD_G * sin(gravityAngle)).toFloat(), (STANDARD_G * cos(gravityAngle)).toFloat())
     }
+
+    /** Island on/off or new pill dimensions: the creature animates its hole over. */
+    private fun applyIsland() {
+        if (islandOn) creature.setHoleShape(pillHalf, pillOffset, pillRadius) else creature.setHoleShape(0f)
+    }
+
+    private fun pillExtent() = pillHalf + kotlin.math.abs(pillOffset) + (pillRadius - 1f).coerceAtLeast(0f)
 
     private fun shake() {
         shakeLeft = SHAKE_SEC
@@ -320,6 +371,8 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
             fpsWindowNs = now
         }
 
+        val wantExtra = if (islandOn) pillExtent() else 0f
+        fitExtra += (wantExtra - fitExtra) * (1f - kotlin.math.exp(-dt / FIT_EASE_SEC))
         canvas.clear(0xFF1B1D22.toInt())
         val scale = layer.contentScale
         val m = 12f * scale
@@ -367,7 +420,7 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
         canvas.clipRect(Rect.makeWH(w.toFloat(), h.toFloat()))
         background.draw(canvas, 0f, 0f, w.toFloat(), h.toFloat())
         gfx.canvas = canvas
-        painter.draw(w, h)
+        painter.draw(w, h, fitExtra)
         canvas.restoreToCount(save)
         outline.color = 0xFF3A3D45.toInt()
         canvas.drawRect(x - 0.5f, y - 0.5f, x + w + 0.5f, y + h + 0.5f, outline)
@@ -474,7 +527,7 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
         if (phoneContext) {
             painter.layoutHole(ctxHoleX - mainX, ctxHoleY - mainY, ctxHoleR)
         } else {
-            painter.layout(mainW, mainH)
+            painter.layout(mainW, mainH, fitExtra)
         }
         creature.onTouch(
             TouchInput(
@@ -520,9 +573,9 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
 
     private val pauseBox = JCheckBox("Pause (Space)")
 
-    private fun buildPanel(): JComponent {
-        val p = JPanel()
-        p.layout = BoxLayout(p, BoxLayout.Y_AXIS)
+    private fun buildPanel(): ScrollColumn {
+        val p = ScrollColumn()
+        sideColumn = p
         p.border = BorderFactory.createEmptyBorder(8, 8, 8, 8)
 
         p.add(section("Mode"))
@@ -592,18 +645,47 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
                 addActionListener { creature.setMood(m) }
             })
         }
-        p.add(left(moods))
+        p.add(singleRow(moods))
 
-        p.add(section("Strands"))
-        val strandBox = JComboBox(arrayOf("0 (shader only)", "120", "${Creature.DEFAULT_STRANDS}", "480", "960"))
-        strandBox.selectedItem = "${Creature.DEFAULT_STRANDS}"
-        strandBox.addActionListener {
-            val s = strandBox.selectedItem as String
-            shaderOnly = s.startsWith("0")
-            strands = if (shaderOnly) Creature.DEFAULT_STRANDS else s.toInt()
-            rebuild()
+        p.add(section("Hair"))
+        val childBox = JComboBox(CHILD_COUNTS.map { it.toString() }.toTypedArray()).apply {
+            isEditable = true
+            selectedItem = children.toString()
+            toolTipText = "Child strands around a round hole (a pill adds more along its sides)"
+            addActionListener {
+                (selectedItem as? String)?.trim()?.toIntOrNull()?.takeIf { it in 0..20000 }?.let {
+                    children = it
+                    painter.childCount = it
+                    painter.bind(creature)
+                }
+            }
         }
-        p.add(flow(strandBox))
+        val guidesBox = JCheckBox("Show guides").apply {
+            toolTipText = "Draw the ${Creature.GUIDES} DFTL guide strands on top (red)"
+            addActionListener {
+                showGuides = isSelected
+                painter.showGuides = showGuides
+            }
+        }
+        p.add(flow(JLabel("Child strands"), childBox, guidesBox))
+        p.add(note("All hair is strands: ${Creature.GUIDES} simulated guides, and each drawn child strand blends four of them. The readout shows the CPU cost."))
+
+        p.add(section("Island (hole shape)"))
+        val islandBox = JCheckBox("Island on").apply {
+            toolTipText = "Animate between the round hole and the pill below (the system island's capsule)"
+            addActionListener {
+                islandOn = isSelected
+                applyIsland()
+            }
+        }
+        p.add(flow(islandBox))
+        p.add(pillSlider("half-length", 0f, 6f, pillHalf) { pillHalf = it })
+        p.add(pillSlider("radius", 0.8f, 2.2f, pillRadius) { pillRadius = it })
+        p.add(pillSlider("offset x", -4f, 4f, pillOffset) { pillOffset = it })
+        p.add(note(
+            "Hole radii. Default: a guessed capsule ${"%.1f".format(Locale.ROOT, 2 * (pillHalf + pillRadius) / 2f)}× the hole's " +
+                "diameter wide (real ones look like 3–6×; measure on the phone). Slider changes animate while the island is on.",
+        ))
 
         p.add(section("View"))
         val bgBox = JComboBox(Background.entries.map { it.label }.toTypedArray())
@@ -676,17 +758,41 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
         shaderError.lineWrap = true
         shaderError.foreground = Color(0xE0, 0x50, 0x50)
         shaderError.font = Font(Font.MONOSPACED, Font.PLAIN, 11)
-        p.add(left(JScrollPane(shaderError).apply { preferredSize = Dimension(400, 80) }))
+        p.add(singleRow(JScrollPane(shaderError).apply { preferredSize = Dimension(200, 80) }))
 
         p.add(section("State"))
         readout.isEditable = false
         readout.font = Font(Font.MONOSPACED, Font.PLAIN, 11)
-        p.add(left(readout))
-        p.add(left(status))
+        // Setting the text 4×/s must not move the caret: a caret moved to the end scrolls the side panel to the
+        // bottom every time (the "can't scroll up" bug).
+        (readout.caret as? DefaultCaret)?.updatePolicy = DefaultCaret.NEVER_UPDATE
+        (shaderError.caret as? DefaultCaret)?.updatePolicy = DefaultCaret.NEVER_UPDATE
+        // The readout's lines are long; let them scroll sideways inside their own box instead of widening the panel.
+        p.add(singleRow(JScrollPane(readout, JScrollPane.VERTICAL_SCROLLBAR_NEVER, JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED).apply {
+            border = BorderFactory.createEmptyBorder()
+            preferredSize = Dimension(200, readout.preferredSize.height + 18)
+        }))
+        p.add(singleRow(status))
         p.add(Box.createVerticalGlue())
 
         syncControls()
         return p
+    }
+
+    private fun pillSlider(label: String, min: Float, max: Float, value: Float, set: (Float) -> Unit): JComponent {
+        val steps = 200
+        val shown = JLabel("%.2f".format(Locale.ROOT, value)).apply { preferredSize = Dimension(48, preferredSize.height) }
+        val slider = JSlider(0, steps, Math.round((value - min) / (max - min) * steps)).apply {
+            preferredSize = Dimension(90, preferredSize.height)
+            minimumSize = Dimension(40, preferredSize.height)
+            addChangeListener {
+                val v = min + (max - min) * this.value / steps
+                shown.text = "%.2f".format(Locale.ROOT, v)
+                set(v)
+                if (islandOn) applyIsland()
+            }
+        }
+        return gridRow(JLabel(label).apply { preferredSize = Dimension(88, preferredSize.height) }, slider, shown)
     }
 
     private fun applySeedField() {
@@ -737,7 +843,8 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
         val panel: JComponent
 
         init {
-            slider.preferredSize = Dimension(150, slider.preferredSize.height)
+            slider.preferredSize = Dimension(90, slider.preferredSize.height)
+            slider.minimumSize = Dimension(40, slider.preferredSize.height)
             if (field.isInt) {
                 slider.maximum = (field.max - field.min).toInt()
                 slider.snapToTicks = true
@@ -757,9 +864,11 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
                     syncControls()
                 }
             }
-            value.preferredSize = Dimension(52, value.preferredSize.height)
-            seeded.preferredSize = Dimension(80, seeded.preferredSize.height)
-            panel = flow(JLabel(field.label).apply { preferredSize = Dimension(88, preferredSize.height) }, slider, value, seeded, reset)
+            // Size from sample text: an empty JLabel's preferred height is 0, which hid these labels.
+            val h = JLabel("seed 0.000").preferredSize.height
+            value.preferredSize = Dimension(48, h)
+            seeded.preferredSize = Dimension(84, h)
+            panel = gridRow(JLabel(field.label).apply { preferredSize = Dimension(88, preferredSize.height) }, slider, value, seeded, reset)
         }
 
         private fun fromSlider(v: Int): Float =
@@ -813,10 +922,13 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
             append("gravity %+.0f°  shake %s\n".format(Locale.ROOT, Math.toDegrees(gravityAngle), if (shakeLeft > 0f) "on" else "—"))
             append("eyes L %.2f R %.2f  gaze %+.2f %+.2f  lower %.2f  lid %+.2f\n".format(
                 Locale.ROOT, f.leftOpen, f.rightOpen, f.gazeX, f.gazeY, f.lowerLid, f.lidAngle))
-            append("body sx %.3f sy %.3f tilt %+.3f  hair lift %+.2f agit %.2f  arms ${c.arms.pose}\n".format(
+            append("body sx %.3f sy %.3f tilt %+.3f  hair lift %+.2f agit %.2f\n".format(
                 Locale.ROOT, c.body.scaleX, c.body.scaleY, c.body.tilt, f.furLift, f.furAgitation))
+            append("arms ${c.arms.pose}  out L %.2f R %.2f   hole L %.2f r %.2f x %+.2f%s  strands ${painter.strandsDrawn}\n".format(
+                Locale.ROOT, c.arms.extension[0], c.arms.extension[1], c.hole.halfLength, c.hole.radius, c.hole.centerX,
+                if (c.hole.isAtRest()) "" else " (moving)"))
             val g = c.genome
-            append("seed=${g.seed} palette=${g.palette.name} highlight=${g.highlight} eyes=${g.eyeStyle}  step %.3f ms  paint %.2f ms (CPU)\n".format(Locale.ROOT, stepMs, drawMs))
+            append("seed=${g.seed} palette=${g.palette.name} highlight=${g.highlight} eyes=${g.eyeStyle}  step %.3f ms  paint+raster %.2f ms (CPU)\n".format(Locale.ROOT, stepMs, drawMs))
             append("crown=%.2f chin=%.2f width=%.2f hair=%.2f dens=%.2f curl=%.2f frizz=%.2f\n".format(
                 Locale.ROOT, g.crownHeight, g.chinDepth, g.ballWidth, g.hairLength, g.hairDensity, g.hairCurl, g.hairFrizz))
             append("eye=%.2f dist=%.2f angle=%.0f pupil=%.2f arm=%.2f/%.3f hand=%.2f at %.0f°".format(
@@ -947,28 +1059,37 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
     // ============================================================================================================
     // Small Swing helpers
 
-    private fun section(title: String) = left(JLabel(title).apply {
+    private fun section(title: String) = singleRow(JLabel(title).apply {
         font = font.deriveFont(Font.BOLD, 13f)
         border = BorderFactory.createEmptyBorder(10, 0, 2, 0)
     })
 
-    private fun note(text: String) = left(JTextArea(text).apply {
+    /** Wrapped help text; its height follows the panel's width. */
+    private fun note(text: String) = singleRow(JTextArea(text).apply {
         isEditable = false
         lineWrap = true
         wrapStyleWord = true
         isOpaque = false
         font = Font(Font.SANS_SERIF, Font.PLAIN, 11)
-        columns = 38
+        (caret as? DefaultCaret)?.updatePolicy = DefaultCaret.NEVER_UPDATE
     })
 
-    private fun flow(vararg items: JComponent) = left(JPanel(FlowLayout(FlowLayout.LEFT, 4, 1)).apply {
-        for (i in items) add(i)
-    })
+    private fun flow(vararg items: JComponent) = flowRow(*items)
 
-    private fun left(c: JComponent): JComponent {
-        c.alignmentX = JComponent.LEFT_ALIGNMENT
-        c.maximumSize = Dimension(Int.MAX_VALUE, c.preferredSize.height)
-        return c
+    /**
+     * label | control (stretches) | the rest: one line whatever the panel width, so genome rows never wrap into a
+     * mess. The second item takes the spare width.
+     */
+    private fun gridRow(vararg items: JComponent): JComponent = Row(GridBagLayout()).apply {
+        items.forEachIndexed { i, c ->
+            add(c, GridBagConstraints().apply {
+                gridx = i
+                weightx = if (i == 1) 1.0 else 0.0
+                fill = if (i == 1) GridBagConstraints.HORIZONTAL else GridBagConstraints.NONE
+                anchor = GridBagConstraints.WEST
+                insets = java.awt.Insets(1, 2, 1, 2)
+            })
+        }
     }
 
     private companion object {
@@ -978,6 +1099,10 @@ class TunerWindow(initialSeed: Long, startContext: Wallpaper? = null) {
         const val MAX_DT = 1f / 15f
         const val PACING_SLACK = 0.004f
         const val SLIDER_STEPS = 1000
+        /** Side panel width, px (it scrolls vertically; rows wrap to this width). */
+        const val SIDE_WIDTH = 460
+        val CHILD_COUNTS = listOf(600, 1200, CreaturePainter.DEFAULT_CHILDREN, 2400, 3600)
+        const val FIT_EASE_SEC = 0.35f
         const val GALLERY_COLUMNS = 4
         const val GALLERY_ROWS = 3
         const val GALLERY_PAGE = GALLERY_COLUMNS * GALLERY_ROWS

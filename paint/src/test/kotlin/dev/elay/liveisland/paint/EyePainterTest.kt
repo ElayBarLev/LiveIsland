@@ -35,6 +35,7 @@ class EyePainterTest {
         }
         var track = true
         override fun drawLines(points: FloatArray, count: Int, width: Float, argb: Int) = hit(argb)
+        override fun drawTriangles(positions: FloatArray, colors: IntArray, firstVertex: Int, vertexCount: Int, indices: ShortArray, indexCount: Int) {}
         override fun fillOval(left: Float, top: Float, right: Float, bottom: Float, argb: Int) = hit(argb)
         override fun fillCircle(cx: Float, cy: Float, radius: Float, argb: Int) = hit(argb)
         override fun fillRoundRect(left: Float, top: Float, right: Float, bottom: Float, rx: Float, ry: Float, argb: Int) = hit(argb)

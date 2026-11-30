@@ -16,13 +16,14 @@ import android.widget.GridLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import dev.elay.liveisland.core.Creature
+import dev.elay.liveisland.core.body.HoleShape
 import dev.elay.liveisland.core.mood.Mood
 import dev.elay.liveisland.core.mood.MoodVector
 import dev.elay.liveisland.paint.CreaturePainter
 import dev.elay.liveisland.render.CreatureView
 import kotlin.random.Random
 
-/** Tune the creature before the overlay exists: seed, mood, strand count, background, live fps. */
+/** Tune the creature before the overlay exists: seed, mood, hair strand count, island shape, background, live fps. */
 @SuppressLint("SetTextI18n") // developer screen, English only until the UI gets string resources (review #12)
 class CreatureLabActivity : Activity() {
 
@@ -32,8 +33,8 @@ class CreatureLabActivity : Activity() {
     private lateinit var readout: TextView
     private lateinit var seedField: EditText
     private var seed = 0L
-    private var strands = Creature.DEFAULT_STRANDS
-    private var shaderOnly = false
+    private var children = CreaturePainter.DEFAULT_CHILDREN
+    private var island = false
     private var bgIndex = 0
     private var hidden = false
     /** Eye style override for every seed (null = the genome's own); `--es eyes owl` from the shell. */
@@ -52,6 +53,7 @@ class CreatureLabActivity : Activity() {
         seed = savedInstanceState?.getLong(EXTRA_SEED) ?: intent.getLongExtra(EXTRA_SEED, 1L)
         val eyesName = savedInstanceState?.getString(EXTRA_EYES) ?: intent.getStringExtra(EXTRA_EYES)
         eyeStyle = EyeStyle.entries.firstOrNull { it.name.equals(eyesName, ignoreCase = true) }
+        island = intent.getBooleanExtra(EXTRA_ISLAND, false)
 
         setScrollingColumn {
             addView(text("Creature Lab", 24f))
@@ -113,11 +115,10 @@ class CreatureLabActivity : Activity() {
                 }
             }))
 
-            addView(section("Strands"))
-            addView(grid(4, listOf(0, Creature.DEFAULT_STRANDS / 2, Creature.DEFAULT_STRANDS, Creature.DEFAULT_STRANDS * 2).map { n ->
-                button(if (n == 0) "0 (shader)" else "$n") {
-                    shaderOnly = n == 0
-                    strands = if (n == 0) Creature.DEFAULT_STRANDS else n
+            addView(section("Hair strands"))
+            addView(grid(4, listOf(600, 1200, CreaturePainter.DEFAULT_CHILDREN, 3600).map { n ->
+                button("$n") {
+                    children = n
                     rebuild()
                 }
             }))
@@ -135,6 +136,10 @@ class CreatureLabActivity : Activity() {
                     for (m in minis) m.setBackgroundColor(BACKGROUNDS[bgIndex])
                 },
                 button("Jolt") { jolt() },
+                button("Island") {
+                    island = !island
+                    applyIsland(animate = true)
+                },
             )))
             eyeTestButton = button("Eye test: off") { cycleEyeTest() }
             eyesButton = button("Eyes") { cycleEyeStyle() }
@@ -173,19 +178,33 @@ class CreatureLabActivity : Activity() {
     private fun rebuild() {
         seedField.setText(seed.toString())
         val mood = if (::view.isInitialized) view.creature.mood else Mood.CONTENT
-        view.drawStrands = !shaderOnly
         val genome = Genome.from(seed).let { g -> eyeStyle?.let { g.copy(eyeStyle = it) } ?: g }
         eyesButton.text = "Eyes: ${genome.eyeStyle.name.lowercase()}"
-        val c = Creature(genome, strandCount = strands).also {
+        val c = Creature(genome).also {
             it.setMood(mood)
             it.setHidden(hidden)
         }
+        view.childCount = children
         view.creature = c
         for (m in minis) {
-            m.drawStrands = !shaderOnly
+            m.childCount = children
             m.creature = c
         }
+        applyIsland(animate = false)
         updateReadout()
+    }
+
+    /** The hole as a typical island capsule (a guess until measured) or the round camera hole. */
+    private fun applyIsland(animate: Boolean) {
+        val c = view.creature
+        if (island) {
+            c.setHoleShape(HoleShape.TYPICAL_ISLAND_HALF_LENGTH, 0f, HoleShape.TYPICAL_ISLAND_RADIUS, animate)
+        } else {
+            c.setHoleShape(0f, animate = animate)
+        }
+        // Fit the pill in the big view; the real-size minis keep their frame (the pill may be cropped there).
+        view.extraHalfWidth = if (island) HoleShape.TYPICAL_ISLAND_HALF_LENGTH + HoleShape.TYPICAL_ISLAND_RADIUS - 1f else 0f
+        view.wake()
     }
 
     /** A sideways shove, as if the phone was flicked. Does nothing until M1's sim reads the acceleration. */
@@ -229,7 +248,8 @@ class CreatureLabActivity : Activity() {
         val target = c.frameState.targetFps?.let { "%.0f".format(it) } ?: "system"
         readout.text = buildString {
             append("state ${c.frameState}  target $target  measured %.1f fps\n".format(view.measuredFps))
-            append("mood ${c.mood}  arms ${c.arms.pose}  strands ${if (shaderOnly) "0 (shader only)" else c.strands.strandCount}\n")
+            append("mood ${c.mood}  arms ${c.arms.pose}  hair $children strands on ${Creature.GUIDES} guides\n")
+            append("hole L %.2f r %.2f%s\n".format(c.hole.halfLength, c.hole.radius, if (island) "  (island)" else ""))
             append(c.genome.describe())
         }
     }
@@ -255,6 +275,8 @@ class CreatureLabActivity : Activity() {
         const val EXTRA_SEED = "seed"
         const val EXTRA_EYE_TEST = "eyeTest"
         const val EXTRA_EYES = "eyes"
+        /** `--ez island true`: start with the hole as a typical island capsule. */
+        const val EXTRA_ISLAND = "island"
 
         private val EYE_TESTS: List<Pair<String, (MoodVector) -> Unit>> = listOf(
             "neutral" to { _ -> },

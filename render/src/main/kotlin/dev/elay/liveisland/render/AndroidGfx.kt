@@ -9,7 +9,7 @@ import dev.elay.liveisland.paint.Gfx
 import dev.elay.liveisland.paint.GfxPath
 
 /**
- * [Gfx] over `android.graphics.Canvas`, with the body drawn by one [RuntimeShader]. Point [canvas] at the frame's
+ * [Gfx] over `android.graphics.Canvas`, with the hole drawn by one [RuntimeShader]. Point [canvas] at the frame's
  * canvas before painting. No allocation per call.
  */
 class AndroidGfx(shaderSource: String) : Gfx {
@@ -25,6 +25,7 @@ class AndroidGfx(shaderSource: String) : Gfx {
         strokeCap = Paint.Cap.ROUND
     }
     private val rect = RectF()
+    private val vertexPaint = Paint().apply { color = android.graphics.Color.WHITE }
 
     override fun save() = canvas.save()
     override fun restoreToCount(saveCount: Int) = canvas.restoreToCount(saveCount)
@@ -46,6 +47,16 @@ class AndroidGfx(shaderSource: String) : Gfx {
         stroke.strokeWidth = width
         stroke.color = argb
         canvas.drawLines(points, 0, count, stroke)
+    }
+
+    override fun drawTriangles(
+        positions: FloatArray, colors: IntArray, firstVertex: Int, vertexCount: Int, indices: ShortArray, indexCount: Int,
+    ) {
+        // Vertex colours modulated by the white paint = the vertex colours. Hardware-accelerated since API 29.
+        canvas.drawVertices(
+            Canvas.VertexMode.TRIANGLES, vertexCount * 2, positions, firstVertex * 2, null, 0,
+            colors, firstVertex, indices, 0, indexCount, vertexPaint,
+        )
     }
 
     override fun fillOval(left: Float, top: Float, right: Float, bottom: Float, argb: Int) {

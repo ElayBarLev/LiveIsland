@@ -1,2 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest />
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+      Package visibility (Android 11+): OemAdapters.detect() and resolvable() ask PackageManager whether
+      OEM settings screens exist. Without these entries other apps' activities are invisible and every
+      resolve returns null. Keep in sync with ColorOsAdapter's tables.
+    -->
+    <queries>
+        <intent>
+            <action android:name="oplus.fluid.seeding.settings.main" />
+        </intent>
+        <package android:name="com.coloros.safecenter" />
+        <package android:name="com.oplus.safecenter" />
+        <package android:name="com.oppo.safe" />
+        <package android:name="com.oneplus.security" />
+        <package android:name="com.coloros.oppoguardelf" />
+    </queries>
+</manifest>

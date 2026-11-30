@@ -36,6 +36,8 @@ object SettingsLauncher {
                 return true
             } catch (_: ActivityNotFoundException) {
                 // Not on this device; try the next one.
+            } catch (_: SecurityException) {
+                // Exists but is permission-guarded (e.g. OPPO_COMPONENT_SAFE on ColorOS); try the next one.
             }
         }
         return false

@@ -27,8 +27,8 @@ object GenericAdapter : OemAdapter {
 
 object OemAdapters {
     /**
-     * Picks an adapter by what the device can actually resolve, never by brand string.
-     * Wave 1 M5 adds the ColorOS adapter here.
+     * Picks an adapter by what the device can actually resolve, never by brand string: ColorOS if any of its
+     * screens exists here, plain Android otherwise.
      */
-    fun detect(@Suppress("UNUSED_PARAMETER") ctx: Context): OemAdapter = GenericAdapter
+    fun detect(ctx: Context): OemAdapter = if (ColorOsAdapter.isPresent(ctx)) ColorOsAdapter else GenericAdapter
 }
